@@ -11,7 +11,8 @@ export async function handleExport(target: AutomationTarget, args: unknown): Pro
   const data = await store.renderExportImage(
     nodeIds,
     exportArgs?.scale ?? 1,
-    (exportArgs?.format ?? 'PNG') as RasterExportFormat
+    (exportArgs?.format ?? 'PNG') as RasterExportFormat,
+    target.pageId
   )
   if (!data) throw new Error('Export failed')
   const base64 = encodeBase64(data)
