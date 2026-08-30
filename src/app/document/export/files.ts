@@ -111,10 +111,16 @@ export function createExportTargetActions(editor: Editor, state: EditorState, io
     if (!renderer) return null
     const ids = nodeIds.length > 0 ? nodeIds : editor.graph.getChildren(pageId).map((n) => n.id)
     if (ids.length === 0) return null
-    return renderNodesToImage(renderer.ck, renderer, editor.graph, pageId, ids, {
-      scale,
-      format
-    })
+    renderer.invalidateAllPictures()
+    const restoreTextMeasurer = await renderer.prepareForExport(editor.graph, pageId, ids)
+    try {
+      return renderNodesToImage(renderer.ck, renderer, editor.graph, pageId, ids, {
+        scale,
+        format
+      })
+    } finally {
+      restoreTextMeasurer()
+    }
   }
 
   function getSelectionExportTarget(): ExportRequest['target'] {

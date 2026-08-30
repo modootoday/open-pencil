@@ -65,6 +65,8 @@
 
 ### Fixed
 
+- Prepare live raster exports against the latest layout and font state, and discard stale renderer pictures before encoding.
+- Resolve the headless CanvasKit WASM file as a native path so raster export works on Windows.
 - Avoid loading redundant CJK fallback fonts in the desktop app when the selected font already covers the document text.
 - Preserve a frame's auto-layout HUG sizing mode when converting it into a component with `create_component`, so later padding changes still resize the component as expected.
 - Run `openpencil import` on Node so the npm-installed CLI no longer fails with `Bun is not defined`. (#575)
