@@ -10,6 +10,42 @@ import { useLibraryService } from '@/app/libraries'
 
 type FigmaFactory = (store: AutomationTarget['store'], pageId?: string) => FigmaAPI
 
+async function syncLiveViewState(
+  target: AutomationTarget,
+  figma: FigmaAPI,
+  toolName: string,
+  result: unknown
+): Promise<void> {
+  const store = target.store
+  if (toolName === 'switch_page' && result && typeof result === 'object') {
+    const pageId = (result as JSONObject).id
+    if (typeof pageId === 'string' && pageId !== store.state.currentPageId) {
+      await store.switchPage(pageId)
+    }
+    return
+  }
+  if (toolName === 'select_nodes') {
+    if (target.pageId !== store.state.currentPageId) await store.switchPage(target.pageId)
+    store.select(figma.currentPage.selection.map((node) => node.id))
+    return
+  }
+  if (toolName !== 'viewport_zoom_to_fit' || !result || typeof result !== 'object') return
+
+  const bounds = (result as JSONObject).bounds
+  if (!bounds || typeof bounds !== 'object' || Array.isArray(bounds)) return
+  const { x, y, width, height } = bounds as JSONObject
+  if (
+    typeof x !== 'number' ||
+    typeof y !== 'number' ||
+    typeof width !== 'number' ||
+    typeof height !== 'number'
+  ) {
+    return
+  }
+  if (target.pageId !== store.state.currentPageId) await store.switchPage(target.pageId)
+  store.zoomToBounds(x, y, x + width, y + height)
+}
+
 export function createAutomationToolHandler(makeFigma: FigmaFactory) {
   async function handleToolRender(
     target: AutomationTarget,
@@ -50,15 +86,7 @@ export function createAutomationToolHandler(makeFigma: FigmaFactory) {
     const figma = makeFigma(store, target.pageId)
     const result = await def.execute(figma, toolArgs)
 
-    if (toolName === 'switch_page' && result && typeof result === 'object') {
-      const pageId = (result as JSONObject).id
-      if (typeof pageId === 'string' && pageId !== store.state.currentPageId) {
-        await store.switchPage(pageId)
-      }
-    } else if (toolName === 'select_nodes') {
-      if (target.pageId !== store.state.currentPageId) await store.switchPage(target.pageId)
-      store.select(figma.currentPage.selection.map((node) => node.id))
-    }
+    await syncLiveViewState(target, figma, toolName, result)
 
     if (def.mutates) {
       const pageNode = store.graph.getNode(figma.currentPageId)

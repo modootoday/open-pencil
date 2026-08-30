@@ -15,7 +15,13 @@ function makeStore() {
   const initialPage = graph.getPages()[0]
   if (!initialPage) throw new Error('Expected the default page')
   const page = graph.createNode('CANVAS', graph.rootId, { name: 'Target page' })
-  const frame = graph.createNode('FRAME', page.id, { name: 'Target frame' })
+  const frame = graph.createNode('FRAME', page.id, {
+    name: 'Target frame',
+    x: 1520,
+    y: 100,
+    width: 1440,
+    height: 960
+  })
   const state = {
     currentPageId: initialPage.id,
     selectedIds: new Set<string>(),
@@ -34,6 +40,7 @@ function makeStore() {
     select: (ids: string[]) => {
       state.selectedIds = new Set(ids)
     },
+    zoomToBounds: (_minX: number, _minY: number, _maxX: number, _maxY: number) => undefined,
     requestRender: () => undefined,
     flashNodes: () => undefined
   } as EditorStore
@@ -76,5 +83,22 @@ describe('automation view-state synchronization', () => {
 
     expect(store.state.currentPageId).toBe(page.id)
     expect([...store.state.selectedIds]).toEqual([frame.id])
+  })
+
+  test('viewport_zoom_to_fit updates the live editor viewport', async () => {
+    const { store, target, page, frame } = makeStore()
+    installBrowserGlobals()
+    let fittedBounds: number[] | undefined
+    store.zoomToBounds = (minX, minY, maxX, maxY) => {
+      fittedBounds = [minX, minY, maxX, maxY]
+    }
+    const handleTool = createAutomationToolHandler(makeFigmaFromStore)
+
+    await handleTool(
+      { ...target, pageId: page.id, pageName: page.name },
+      { name: 'viewport_zoom_to_fit', args: { ids: [frame.id] } }
+    )
+
+    expect(fittedBounds).toEqual([1520, 100, 2960, 1060])
   })
 })

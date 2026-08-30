@@ -65,6 +65,7 @@
 
 ### Fixed
 
+- Synchronize automation viewport fitting with the live editor so page-targeted MCP renders remain visible after page switches.
 - Synchronize automation page switches and node selections with the live editor view.
 - Prepare live raster exports against the latest layout and font state, and discard stale renderer pictures before encoding.
 - Resolve CanvasKit WASM files as native paths so headless raster export and core rendering work on Windows.
