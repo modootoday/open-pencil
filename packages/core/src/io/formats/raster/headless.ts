@@ -9,7 +9,7 @@ import { renderNodesToImage, renderThumbnail, type ExportFormat } from './render
 let cachedCk: CanvasKit | null = null
 let cachedRenderer: SkiaRenderer | null = null
 
-function fileUrlPath(url: URL): string {
+function fileURLPath(url: URL): string {
   const pathname = decodeURIComponent(url.pathname)
   return /^\/[A-Za-z]:\//.test(pathname) ? pathname.slice(1) : pathname
 }
@@ -19,7 +19,7 @@ export async function initCanvasKit(): Promise<CanvasKit> {
   const CanvasKitInit = (await import('canvaskit-wasm/full')).default
   const ckPath = import.meta.resolve('canvaskit-wasm/full')
   cachedCk = await CanvasKitInit({
-    locateFile: (file: string) => fileUrlPath(new URL(file, ckPath))
+    locateFile: (file: string) => fileURLPath(new URL(file, ckPath))
   })
   return cachedCk
 }
