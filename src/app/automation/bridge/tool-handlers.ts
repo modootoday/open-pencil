@@ -50,6 +50,16 @@ export function createAutomationToolHandler(makeFigma: FigmaFactory) {
     const figma = makeFigma(store, target.pageId)
     const result = await def.execute(figma, toolArgs)
 
+    if (toolName === 'switch_page' && result && typeof result === 'object') {
+      const pageId = (result as JSONObject).id
+      if (typeof pageId === 'string' && pageId !== store.state.currentPageId) {
+        await store.switchPage(pageId)
+      }
+    } else if (toolName === 'select_nodes') {
+      if (target.pageId !== store.state.currentPageId) await store.switchPage(target.pageId)
+      store.select(figma.currentPage.selection.map((node) => node.id))
+    }
+
     if (def.mutates) {
       const pageNode = store.graph.getNode(figma.currentPageId)
       if (pageNode) await ensureGraphFonts(store.graph, pageNode.childIds, store.renderer)
