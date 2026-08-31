@@ -322,7 +322,8 @@ export async function openStorageDocumentInNewTab(document: StorageDocument): Pr
 export async function openFileInNewTab(
   file: File,
   handle?: FileSystemFileHandle,
-  path?: string
+  path?: string,
+  options: { reloadExisting?: boolean } = {}
 ): Promise<void> {
   const identity: DocumentSourceIdentity = {
     handle: handle ?? null,
@@ -339,6 +340,9 @@ export async function openFileInNewTab(
     const existing = await findTabByFileIdentity(tabsRef.value, identity)
     if (existing) {
       switchTab(existing.id)
+      if (options.reloadExisting) {
+        await existing.store.openFigFile(file, handle, path)
+      }
       if (path?.toLowerCase().endsWith('.fig')) {
         watchOpenedFigCover(path, existing.store)
         void cacheOpenedFigCover(path, existing.store).catch((error) => {

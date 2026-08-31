@@ -172,6 +172,21 @@ describe('openFileInNewTab deduplication', () => {
     expect(figModule.readFigFile).toHaveBeenCalledTimes(1)
   })
 
+  test('reloads the existing tab when automation requires disk authority', async () => {
+    const initialCount = tabCount()
+    const file = new File([], 'design.fig')
+
+    await openFileInNewTab(file, undefined, '/tmp/reload.fig')
+    const openedStore = getActiveStore()
+    await openFileInNewTab(file, undefined, '/tmp/reload.fig', {
+      reloadExisting: true
+    })
+
+    expect(tabCount()).toBe(initialCount)
+    expect(getActiveStore()).toBe(openedStore)
+    expect(figModule.readFigFile).toHaveBeenCalledTimes(2)
+  })
+
   test('shares one load between concurrent opens of the same path', async () => {
     const started = Promise.withResolvers<undefined>()
     const read = Promise.withResolvers<SceneGraph>()

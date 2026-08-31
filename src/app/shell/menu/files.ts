@@ -101,10 +101,13 @@ export async function chooseTauriOpenPaths(): Promise<string[]> {
   return typeof paths === 'string' ? [paths] : paths
 }
 
-export async function openFileFromPath(path: string) {
+export async function openFileFromPath(
+  path: string,
+  options: { reloadExisting?: boolean } = {}
+) {
   if (!isTauri()) return
   const file = await readTauriDesignFile(path)
-  await openFileInNewTab(file, undefined, path)
+  await openFileInNewTab(file, undefined, path, options)
   rememberRecentFile(path)
 }
 

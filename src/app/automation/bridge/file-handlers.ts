@@ -51,7 +51,7 @@ export async function handleOpenFile(_target: AutomationTarget, args: unknown): 
   const path = (args as { path?: string }).path
   if (!path) throw new Error('Missing "path" in args')
   if (isTauri()) {
-    await openFileFromPath(path)
+    await openFileFromPath(path, { reloadExisting: true })
   } else {
     const resourceURL = resolveBrowserFileURL(path)
     const response = await fetch(resourceURL)
