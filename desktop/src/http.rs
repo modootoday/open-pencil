@@ -1,3 +1,4 @@
+use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use reqwest::{
     header::{HeaderMap, HeaderName, HeaderValue},
     Method,
@@ -16,7 +17,7 @@ pub struct ProxyHttpRequest {
     url: String,
     method: Option<String>,
     headers: Option<Vec<ProxyHttpHeader>>,
-    body: Option<Vec<u8>>,
+    body_base64: Option<String>,
     max_response_bytes: Option<usize>,
     follow_redirects: Option<bool>,
     timeout_ms: Option<u64>,
@@ -26,7 +27,7 @@ pub struct ProxyHttpRequest {
 pub struct ProxyHttpResponse {
     status: u16,
     headers: Vec<ProxyHttpHeader>,
-    body: Vec<u8>,
+    body_base64: String,
     url: String,
 }
 
@@ -69,7 +70,10 @@ pub async fn proxy_http_request(request: ProxyHttpRequest) -> Result<ProxyHttpRe
     let mut builder = client
         .request(request_method(request.method)?, parsed)
         .headers(request_headers(request.headers));
-    if let Some(body) = request.body {
+    if let Some(body_base64) = request.body_base64 {
+        let body = BASE64
+            .decode(body_base64)
+            .map_err(|e| format!("Invalid Base64 request body: {e}"))?;
         builder = builder.body(body);
     }
     if let Some(timeout_ms) = request.timeout_ms {
@@ -113,7 +117,21 @@ pub async fn proxy_http_request(request: ProxyHttpRequest) -> Result<ProxyHttpRe
     Ok(ProxyHttpResponse {
         status,
         headers,
-        body,
+        body_base64: BASE64.encode(body),
         url,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::BASE64;
+    use base64::Engine as _;
+
+    #[test]
+    fn base64_body_round_trip_preserves_binary_bytes() {
+        let bytes = [0_u8, 1, 2, 127, 128, 254, 255];
+        let encoded = BASE64.encode(bytes);
+
+        assert_eq!(BASE64.decode(encoded).unwrap(), bytes);
+    }
 }

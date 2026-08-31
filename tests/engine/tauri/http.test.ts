@@ -6,13 +6,14 @@ import {
   type ProxyHttpRequest,
   type ProxyHttpResponse
 } from '@/app/tauri/http'
+import { decodeBase64, encodeBase64 } from '@open-pencil/core/bytes'
 
 import { clearTauriMocks, mockTauriIPC } from '#tests/helpers/tauri/mocks'
 
 type InvokeArgs = { request: ProxyHttpRequest }
 
 function proxyBodyText(request: ProxyHttpRequest): string {
-  return new TextDecoder().decode(new Uint8Array(request.body ?? []))
+  return new TextDecoder().decode(decodeBase64(request.body_base64 ?? ''))
 }
 
 function proxyHeaderValue(request: ProxyHttpRequest, name: string): string | null {
@@ -52,7 +53,7 @@ describe('tauriFetch', () => {
       return {
         status: 201,
         headers: [{ name: 'x-open-pencil', value: 'ok' }],
-        body: [...new TextEncoder().encode('OK')]
+        body_base64: encodeBase64(new TextEncoder().encode('OK'))
       }
     })
 
@@ -70,14 +71,14 @@ describe('tauriFetch', () => {
     expect(captured.request.method).toBe('POST')
     expect(captured.request.timeout_ms).toBe(15_000)
     expect(captured.request.max_response_bytes).toBe(32 * 1024 * 1024)
-    expect(captured.request.body).toEqual([...new TextEncoder().encode('{"ok":true}')])
+    expect(proxyBodyText(captured.request)).toBe('{"ok":true}')
   })
 
   test('forwards an explicit response-size limit', async () => {
     let captured: InvokeArgs | null = null
     await mockTauriIPC((_command, args) => {
       captured = args as InvokeArgs
-      return { status: 204, headers: [], body: [] }
+      return { status: 204, headers: [], body_base64: '' }
     })
 
     await createTauriFetch({ maxResponseBytes: 16 * 1024 * 1024 })(
@@ -93,7 +94,7 @@ describe('tauriFetch', () => {
     await mockTauriIPC((command, args) => {
       expect(command).toBe('proxy_http_request')
       captured = args as InvokeArgs
-      return { status: 204, headers: [], body: [] }
+      return { status: 204, headers: [], body_base64: '' }
     })
 
     const request = new Request('https://example.test/from-request', {
@@ -112,7 +113,11 @@ describe('tauriFetch', () => {
   test('constructs null bodies for browser null-body response statuses', async () => {
     await mockTauriIPC((command) => {
       expect(command).toBe('proxy_http_request')
-      return { status: 204, headers: [{ name: 'x-no-content', value: '1' }], body: [] }
+      return {
+        status: 204,
+        headers: [{ name: 'x-no-content', value: '1' }],
+        body_base64: ''
+      }
     })
 
     await withBrowserStrictNullBodyResponse(async () => {
@@ -129,7 +134,7 @@ describe('tauriFetch', () => {
     await mockTauriIPC((command, args) => {
       expect(command).toBe('proxy_http_request')
       captured = args as InvokeArgs
-      return { status: 204, headers: [], body: [] }
+      return { status: 204, headers: [], body_base64: '' }
     })
 
     const formData = new FormData()
@@ -152,7 +157,7 @@ describe('tauriFetch', () => {
     let calls = 0
     await mockTauriIPC(() => {
       calls += 1
-      return { status: 204, headers: [], body: [] }
+      return { status: 204, headers: [], body_base64: '' }
     })
     const controller = new AbortController()
     controller.abort()

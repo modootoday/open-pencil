@@ -1,3 +1,5 @@
+import { decodeBase64, encodeBase64 } from '@open-pencil/core/bytes'
+
 import type { FetchFunction } from '@/app/http/types'
 
 export interface ProxyHttpHeader {
@@ -9,7 +11,7 @@ export interface ProxyHttpRequest {
   url: string
   method?: string
   headers?: ProxyHttpHeader[]
-  body?: number[]
+  body_base64?: string
   max_response_bytes?: number
   follow_redirects?: boolean
   timeout_ms?: number
@@ -18,7 +20,7 @@ export interface ProxyHttpRequest {
 export interface ProxyHttpResponse {
   status: number
   headers: ProxyHttpHeader[]
-  body: number[]
+  body_base64: string
   url: string
 }
 
@@ -27,7 +29,10 @@ const DEFAULT_MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 
 function responseBodyForStatus(response: ProxyHttpResponse): BodyInit | null {
   if (NULL_BODY_STATUS_CODES.has(response.status)) return null
-  return Uint8Array.from(response.body)
+  const decoded = decodeBase64(response.body_base64)
+  const body = new Uint8Array(decoded.byteLength)
+  body.set(decoded)
+  return body.buffer
 }
 
 function headersToProxyHeaders(headers: Headers): ProxyHttpHeader[] {
@@ -93,7 +98,8 @@ export async function tauriFetch(
     url: request.url,
     method: request.method,
     headers: headersToProxyHeaders(request.headers),
-    body: request.body == null ? undefined : [...new Uint8Array(await request.arrayBuffer())],
+    body_base64:
+      request.body == null ? undefined : encodeBase64(new Uint8Array(await request.arrayBuffer())),
     max_response_bytes: maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
     follow_redirects: request.redirect === 'follow',
     timeout_ms: timeoutMs
