@@ -69,7 +69,23 @@ describe('tauriFetch', () => {
     expect(captured.request.url).toBe('https://example.test/check')
     expect(captured.request.method).toBe('POST')
     expect(captured.request.timeout_ms).toBe(15_000)
+    expect(captured.request.max_response_bytes).toBe(32 * 1024 * 1024)
     expect(captured.request.body).toEqual([...new TextEncoder().encode('{"ok":true}')])
+  })
+
+  test('forwards an explicit response-size limit', async () => {
+    let captured: InvokeArgs | null = null
+    await mockTauriIPC((_command, args) => {
+      captured = args as InvokeArgs
+      return { status: 204, headers: [], body: [] }
+    })
+
+    await createTauriFetch({ maxResponseBytes: 16 * 1024 * 1024 })(
+      'https://example.test/font'
+    )
+
+    if (!captured) throw new Error('Expected proxy_http_request to be invoked')
+    expect(captured.request.max_response_bytes).toBe(16 * 1024 * 1024)
   })
 
   test('forwards bodies from Request inputs', async () => {

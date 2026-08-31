@@ -21,7 +21,10 @@ import {
 } from '@/app/editor/fonts/cache'
 import { toast } from '@/app/shell/ui'
 import { isTauri } from '@/app/tauri/env'
-import { tauriFetch } from '@/app/tauri/http'
+import { createTauriFetch } from '@/app/tauri/http'
+
+const MAX_FONT_RESPONSE_BYTES = 16 * 1024 * 1024
+const FONT_REQUEST_TIMEOUT_MS = 30_000
 
 if (typeof navigator !== 'undefined') {
   fontManager.setFallbackUserAgent(navigator.userAgent)
@@ -66,7 +69,12 @@ function configureTauriFontCache() {
   if (tauriFontCacheConfigured || !isTauri()) return
   tauriFontCacheConfigured = true
   fontManager.setDownloadedFontCache(createTauriDownloadedFontCache())
-  fontManager.setWebFontFetch(tauriFetch)
+  fontManager.setWebFontFetch(
+    createTauriFetch({
+      maxResponseBytes: MAX_FONT_RESPONSE_BYTES,
+      timeoutMs: FONT_REQUEST_TIMEOUT_MS
+    })
+  )
   fontManager.setHostFontLoader(loadSystemFont)
 }
 

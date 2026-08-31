@@ -72,9 +72,10 @@ pub async fn list_system_fonts() -> Vec<FontFamily> {
 
 fn load_system_font_blocking(family: String, style: String) -> Result<Vec<u8>, String> {
     let source = SystemSource::new();
-    let family_handle = source
-        .select_family_by_name(&family)
-        .map_err(|e| format!("Font family not found: {e}"))?;
+    let (family_handles, requires_alias_match) = match source.select_family_by_name(&family) {
+        Ok(family_handle) => (family_handle.fonts().to_vec(), false),
+        Err(_) => (source.all_fonts().unwrap_or_default(), true),
+    };
 
     let is_italic = style.contains("Italic");
     let weight_str = style.replace(" Italic", "");
@@ -96,8 +97,18 @@ fn load_system_font_blocking(family: String, style: String) -> Result<Vec<u8>, S
         font_kit::properties::Style::Normal
     };
 
-    for handle in family_handle.fonts() {
+    for handle in &family_handles {
         if let Ok(font) = handle.load() {
+            if requires_alias_match
+                && !font_name_matches(
+                    &font.family_name(),
+                    &font.full_name(),
+                    font.postscript_name().as_deref(),
+                    &family,
+                )
+            {
+                continue;
+            }
             let props = font.properties();
             let w_diff = (props.weight.0 - weight.0).abs();
             if w_diff < 50.0 && props.style == style_prop {
@@ -111,6 +122,45 @@ fn load_system_font_blocking(family: String, style: String) -> Result<Vec<u8>, S
     Err(format!("Font face not found: {family} {style}"))
 }
 
+fn font_name_matches(
+    canonical_family: &str,
+    full_name: &str,
+    postscript_name: Option<&str>,
+    requested_family: &str,
+) -> bool {
+    if canonical_family.eq_ignore_ascii_case(requested_family)
+        || full_name.eq_ignore_ascii_case(requested_family)
+    {
+        return true;
+    }
+
+    if let Some(suffix) = full_name.get(requested_family.len()..) {
+        let has_requested_prefix = full_name
+            .get(..requested_family.len())
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(requested_family));
+        let has_name_boundary = suffix
+            .chars()
+            .next()
+            .is_some_and(|character| matches!(character, ' ' | '-' | '_'));
+        if has_requested_prefix && has_name_boundary {
+            return true;
+        }
+    }
+
+    let requested = compact_font_name(requested_family);
+    postscript_name
+        .map(compact_font_name)
+        .is_some_and(|name| name == requested || name.starts_with(&requested))
+}
+
+fn compact_font_name(value: &str) -> String {
+    value
+        .chars()
+        .filter(|character| character.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 #[tauri::command]
 pub async fn load_system_font(
     family: String,
@@ -121,4 +171,29 @@ pub async fn load_system_font(
             .await
             .map_err(|e| format!("Font load task failed: {e}"))??;
     Ok(tauri::ipc::Response::new(data))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::font_name_matches;
+
+    #[test]
+    fn matches_legacy_width_family_names_hidden_by_directwrite() {
+        assert!(font_name_matches(
+            "Arial",
+            "Arial Narrow Bold",
+            Some("ArialNarrow-Bold"),
+            "Arial Narrow",
+        ));
+    }
+
+    #[test]
+    fn rejects_unrelated_family_prefixes() {
+        assert!(!font_name_matches(
+            "Arial Rounded MT",
+            "Arial Rounded MT Bold",
+            Some("ArialRoundedMTBold"),
+            "Arial Narrow",
+        ));
+    }
 }

@@ -23,6 +23,7 @@ export interface ProxyHttpResponse {
 }
 
 const NULL_BODY_STATUS_CODES = new Set([204, 205, 304])
+const DEFAULT_MAX_RESPONSE_BYTES = 32 * 1024 * 1024
 
 function responseBodyForStatus(response: ProxyHttpResponse): BodyInit | null {
   if (NULL_BODY_STATUS_CODES.has(response.status)) return null
@@ -93,7 +94,7 @@ export async function tauriFetch(
     method: request.method,
     headers: headersToProxyHeaders(request.headers),
     body: request.body == null ? undefined : [...new Uint8Array(await request.arrayBuffer())],
-    max_response_bytes: maxResponseBytes,
+    max_response_bytes: maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
     follow_redirects: request.redirect === 'follow',
     timeout_ms: timeoutMs
   }
