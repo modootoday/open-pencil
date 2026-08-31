@@ -38,6 +38,24 @@ const DEFAULT_WEB_FONT_SUBSETS = [
   'greek-ext'
 ]
 
+const TAURI_INTERNAL_HTTP_HOSTS = new Set([
+  'ipc.localhost',
+  'tauri.localhost',
+  'asset.localhost'
+])
+
+function shouldProxyRemoteFetch(url: string): boolean {
+  try {
+    const parsed = new URL(url)
+    return (
+      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+      !TAURI_INTERNAL_HTTP_HOSTS.has(parsed.hostname)
+    )
+  } catch {
+    return false
+  }
+}
+
 export function normalizedCoverageText(text: string): string {
   return Array.from(new Set(text)).sort().join('')
 }
@@ -171,7 +189,7 @@ export class WebFontResolver {
     const originalFetch = globalThis.fetch
     globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
       const url = typeof input === 'string' || input instanceof URL ? input.toString() : input.url
-      if (url.startsWith('https://') || url.startsWith('http://')) {
+      if (shouldProxyRemoteFetch(url)) {
         return (
           this.remoteFetch?.(url, init) ?? Promise.reject(new TypeError('No font proxy fetcher'))
         )
