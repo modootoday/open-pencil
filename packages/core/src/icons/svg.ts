@@ -398,13 +398,16 @@ function transformStrokeScale(transform: string | null | undefined): number {
 export function scalePathInfos(
   pathInfos: IconPathInfo[],
   scaleX: number,
-  scaleY: number
+  scaleY: number,
+  offsetX = 0,
+  offsetY = 0
 ): IconData['paths'] {
   return pathInfos.map((path) => {
     let transformedPath = svgpath(path.d)
     if (path.transform && path.transform !== 'none') {
       transformedPath = transformedPath.transform(path.transform)
     }
+    if (offsetX !== 0 || offsetY !== 0) transformedPath = transformedPath.translate(-offsetX, -offsetY)
     if (scaleX !== 1 || scaleY !== 1) transformedPath = transformedPath.scale(scaleX, scaleY)
     const scaledD = transformedPath.round(2).toString()
     return {

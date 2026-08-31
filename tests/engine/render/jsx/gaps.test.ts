@@ -27,6 +27,22 @@ describe('jsx gaps', () => {
     expect(vector?.vectorNetwork).toBeTruthy()
   })
 
+  it('maps a non-zero SVG viewBox origin into the requested icon bounds', async () => {
+    const g = makeSceneGraph()
+    await renderJSX(
+      g,
+      `<svg viewBox="50 40 100 100" size={100}><path d="M50 40H150V140H50Z"/></svg>`
+    )
+
+    const vector = [...g.nodes.values()].find((node) => node.type === 'VECTOR')
+    expect(vector?.vectorNetwork?.vertices.map(({ x, y }) => ({ x, y }))).toEqual([
+      { x: 0, y: 0 },
+      { x: 100, y: 0 },
+      { x: 100, y: 100 },
+      { x: 0, y: 100 }
+    ])
+  })
+
   it('renders SVG element children for every supported primitive', async () => {
     const g = makeSceneGraph()
     await renderJSX(

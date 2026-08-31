@@ -284,20 +284,22 @@ async function renderSVGNode(
     name: (props.name as string | undefined) ?? 'custom',
     width: size,
     height: size,
-    paths: scalePathInfos(pathInfos, scaleX, scaleY)
+    paths: scalePathInfos(pathInfos, scaleX, scaleY, vb.x, vb.y)
   }
   return finishIconRender(graph, icon, props, size, parsedColor, parentId)
 }
 
-function parseViewBox(viewBox: string | undefined): { w: number; h: number } {
-  if (!viewBox) return { w: 0, h: 0 }
+function parseViewBox(viewBox: string | undefined): { x: number; y: number; w: number; h: number } {
+  if (!viewBox) return { x: 0, y: 0, w: 0, h: 0 }
   const parts = viewBox
     .trim()
     .split(/[\s,]+/)
     .map(Number)
+  const x = parts[0] ?? 0
+  const y = parts[1] ?? 0
   const w = parts[2] ?? 0
   const h = parts[3] ?? 0
-  return { w, h }
+  return { x, y, w, h }
 }
 
 function parseVariantValues(name: string): Record<string, string> {
