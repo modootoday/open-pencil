@@ -191,6 +191,38 @@ describe('FontManager loaded font cache', () => {
     expect(cacheReads).toBe(0)
   })
 
+  test('skips variable host faces before CanvasKit registration', async () => {
+    const manager = new FontManager()
+    const recording = createRecordingProvider()
+    const variableFont = new ArrayBuffer(28)
+    const view = new DataView(variableFont)
+    view.setUint32(0, 0x00010000)
+    view.setUint16(4, 1)
+    for (const [index, character] of [...'fvar'].entries()) {
+      view.setUint8(12 + index, character.charCodeAt(0))
+    }
+    const cachedFont = new ArrayBuffer(16)
+    let cacheReads = 0
+
+    manager.attachProvider({} as CanvasKit, recording.provider)
+    manager.setHostFontLoader(async () => variableFont)
+    manager.setDownloadedFontCache({
+      async read() {
+        cacheReads++
+        return cachedFont
+      },
+      async write() {
+        return undefined
+      }
+    })
+
+    await expect(manager.loadFont('VariableHost', 'Bold')).resolves.toBe(cachedFont)
+    expect(cacheReads).toBe(1)
+    expect(recording.registrations).toEqual([
+      { family: 'VariableHost', byteLength: cachedFont.byteLength }
+    ])
+  })
+
   test('loads downloaded cache when local sources are unavailable', async () => {
     const manager = new FontManager()
     const recording = createRecordingProvider()

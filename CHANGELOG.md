@@ -65,7 +65,7 @@
 
 ### Fixed
 
-- Load legacy Windows font subfamilies such as Arial Narrow from their installed faces, and bound desktop font-provider responses so a missing face cannot exhaust the WebView renderer.
+- Load legacy Windows font subfamilies such as Arial Narrow from their installed faces, skip unsafe variable system faces before CanvasKit registration, and bound desktop font-provider responses so font resolution cannot exhaust the WebView renderer.
 - Synchronize automation viewport fitting with the live editor so page-targeted MCP renders remain visible after page switches.
 - Synchronize automation page switches and node selections with the live editor view.
 - Prepare live raster exports against the latest layout and font state, and discard stale renderer pictures before encoding.

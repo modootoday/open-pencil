@@ -229,7 +229,13 @@ export class FontManager {
     }
 
     const hostBuffer = await this.loadHostFont(family, style)
-    if (hostBuffer) return this.registerAndCache(family, style, hostBuffer, 'local')
+    // Match the browser-local path: variable system fonts must not be registered as a
+    // requested static face. Large CJK variable fonts can make CanvasKit exhaust the
+    // desktop WebView renderer while expanding the face. Fall through to a cached or
+    // provider-resolved static face instead.
+    if (hostBuffer && !isVariableFont(hostBuffer)) {
+      return this.registerAndCache(family, style, hostBuffer, 'local')
+    }
     const localBuffer = await this.findLocalFont(family, style)
     if (localBuffer) return this.registerAndCache(family, style, localBuffer, 'local')
 
