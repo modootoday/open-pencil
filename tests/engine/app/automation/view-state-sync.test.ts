@@ -51,7 +51,7 @@ function makeStore() {
     pageId: initialPage.id,
     pageName: initialPage.name
   } satisfies AutomationTarget
-  return { store, target, page, frame }
+  return { store, target, initialPage, page, frame }
 }
 
 function installBrowserGlobals() {
@@ -100,5 +100,39 @@ describe('automation view-state synchronization', () => {
     )
 
     expect(fittedBounds).toEqual([1520, 100, 2960, 1060])
+  })
+
+  test('preprocessed render trees preserve replace_id semantics', async () => {
+    const { store, target, initialPage } = makeStore()
+    installBrowserGlobals()
+    const placeholder = store.graph.createNode('FRAME', initialPage.id, {
+      name: 'Placeholder',
+      width: 320,
+      height: 200
+    })
+    const trailing = store.graph.createNode('FRAME', initialPage.id, {
+      name: 'Trailing sibling',
+      width: 320,
+      height: 200
+    })
+    const handleTool = createAutomationToolHandler(makeFigmaFromStore)
+
+    const response = (await handleTool(target, {
+      name: 'render',
+      args: {
+        replace_id: placeholder.id,
+        tree: {
+          type: 'frame',
+          props: { name: 'Replacement', width: 320, height: 200 },
+          children: []
+        }
+      }
+    })) as { result: { id: string } }
+
+    expect(store.graph.getNode(placeholder.id)).toBeUndefined()
+    expect(store.graph.getNode(initialPage.id)?.childIds).toEqual([
+      response.result.id,
+      trailing.id
+    ])
   })
 })

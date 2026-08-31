@@ -53,11 +53,32 @@ export function createAutomationToolHandler(makeFigma: FigmaFactory) {
   ): Promise<unknown> {
     const store = target.store
     const tree = toolArgs.tree as Parameters<typeof renderTreeNode>[1]
+    const replaceId =
+      typeof toolArgs.replace_id === 'string' ? toolArgs.replace_id : undefined
+    let parentId =
+      typeof toolArgs.parent_id === 'string' ? toolArgs.parent_id : target.pageId
+    let replaceIndex = -1
+
+    if (replaceId) {
+      const targetNode = store.graph.getNode(replaceId)
+      if (targetNode?.parentId) {
+        parentId = targetNode.parentId
+        const parent = store.graph.getNode(parentId)
+        if (parent) replaceIndex = parent.childIds.indexOf(replaceId)
+      }
+    }
+
     const result = await renderTreeNode(store.graph, tree, {
-      parentId: (toolArgs.parent_id as string | undefined) ?? target.pageId,
+      parentId,
       x: toolArgs.x as number | undefined,
       y: toolArgs.y as number | undefined
     })
+    if (replaceId && replaceIndex >= 0) {
+      store.graph.reorderChild(result.id, parentId, replaceIndex)
+      store.graph.deleteNode(replaceId)
+    } else if (typeof toolArgs.insert_index === 'number') {
+      store.graph.reorderChild(result.id, parentId, toolArgs.insert_index)
+    }
     await ensureGraphFonts(store.graph, [result.id], store.renderer)
     computeAllLayouts(store.graph, target.pageId)
     store.requestRender()
