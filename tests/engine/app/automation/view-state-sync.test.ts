@@ -107,6 +107,8 @@ describe('automation view-state synchronization', () => {
     installBrowserGlobals()
     const placeholder = store.graph.createNode('FRAME', initialPage.id, {
       name: 'Placeholder',
+      x: 420,
+      y: 96,
       width: 320,
       height: 200
     })
@@ -130,6 +132,7 @@ describe('automation view-state synchronization', () => {
     })) as { result: { id: string } }
 
     expect(store.graph.getNode(placeholder.id)).toBeUndefined()
+    expect(store.graph.getNode(response.result.id)).toMatchObject({ x: 420, y: 96 })
     expect(store.graph.getNode(initialPage.id)?.childIds).toEqual([
       response.result.id,
       trailing.id

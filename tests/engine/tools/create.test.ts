@@ -105,6 +105,26 @@ describe('render', () => {
     expect(result.warnings).toEqual(['Unsupported prop "mt" on <frame> is ignored.'])
   })
 
+  test('preserves the replaced node position unless coordinates are explicit', async () => {
+    const { figma, graph } = setupToolTest()
+    const placeholder = figma.createFrame()
+    placeholder.x = 420
+    placeholder.y = 96
+    const tool = getTool('render')
+
+    const result = (await tool.execute(figma, {
+      replace_id: placeholder.id,
+      jsx: '<Frame name="Replacement" w={200} h={100} />'
+    })) as ToolResult
+    const replacement = expectDefined(
+      graph.getNode(expectDefined(result.id, 'replacement id')),
+      'replacement node'
+    )
+
+    expect(graph.getNode(placeholder.id)).toBeUndefined()
+    expect({ x: replacement.x, y: replacement.y }).toEqual({ x: 420, y: 96 })
+  })
+
   test('accepts SVG markup attributes without hiding invalid root props', async () => {
     const { figma } = setupToolTest()
     const render = getTool('render')

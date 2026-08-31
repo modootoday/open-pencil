@@ -58,11 +58,15 @@ export function createAutomationToolHandler(makeFigma: FigmaFactory) {
     let parentId =
       typeof toolArgs.parent_id === 'string' ? toolArgs.parent_id : target.pageId
     let replaceIndex = -1
+    let x = typeof toolArgs.x === 'number' ? toolArgs.x : undefined
+    let y = typeof toolArgs.y === 'number' ? toolArgs.y : undefined
 
     if (replaceId) {
       const targetNode = store.graph.getNode(replaceId)
       if (targetNode?.parentId) {
         parentId = targetNode.parentId
+        x ??= targetNode.x
+        y ??= targetNode.y
         const parent = store.graph.getNode(parentId)
         if (parent) replaceIndex = parent.childIds.indexOf(replaceId)
       }
@@ -70,8 +74,8 @@ export function createAutomationToolHandler(makeFigma: FigmaFactory) {
 
     const result = await renderTreeNode(store.graph, tree, {
       parentId,
-      x: toolArgs.x as number | undefined,
-      y: toolArgs.y as number | undefined
+      x,
+      y
     })
     if (replaceId && replaceIndex >= 0) {
       store.graph.reorderChild(result.id, parentId, replaceIndex)

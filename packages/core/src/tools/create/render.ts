@@ -24,11 +24,15 @@ export const render = defineTool({
 
     let parentId = args.parent_id ?? figma.currentPageId
     let replaceIndex = -1
+    let x = args.x
+    let y = args.y
 
     if (args.replace_id) {
       const target = figma.graph.getNode(args.replace_id)
       if (target?.parentId) {
         parentId = target.parentId
+        x ??= target.x
+        y ??= target.y
         const parent = figma.graph.getNode(parentId)
         if (parent) {
           replaceIndex = parent.childIds.indexOf(args.replace_id)
@@ -38,8 +42,8 @@ export const render = defineTool({
 
     const results = await renderJSX(figma.graph, args.jsx, {
       parentId,
-      x: args.x,
-      y: args.y
+      x,
+      y
     })
     const result = results[0]
 
