@@ -39,8 +39,10 @@ describe('live raster export', () => {
     let invalidations = 0
     let preparations = 0
     let restorations = 0
+    let renderRequests = 0
     const invalidateAllPictures = renderer.invalidateAllPictures.bind(renderer)
     const prepareForExport = renderer.prepareForExport.bind(renderer)
+    const requestRender = editor.requestRender.bind(editor)
     renderer.invalidateAllPictures = () => {
       invalidations++
       invalidateAllPictures()
@@ -52,6 +54,10 @@ describe('live raster export', () => {
         restorations++
         restore()
       }
+    }
+    editor.requestRender = () => {
+      renderRequests++
+      requestRender()
     }
 
     try {
@@ -66,6 +72,7 @@ describe('live raster export', () => {
       expect(invalidations).toBe(1)
       expect(preparations).toBe(1)
       expect(restorations).toBe(1)
+      expect(renderRequests).toBe(1)
     } finally {
       editor.dispose()
       renderer.destroy()

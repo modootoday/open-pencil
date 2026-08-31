@@ -120,6 +120,7 @@ export function createExportTargetActions(editor: Editor, state: EditorState, io
       })
     } finally {
       restoreTextMeasurer()
+      editor.requestRender()
     }
   }
 
