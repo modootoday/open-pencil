@@ -39,16 +39,18 @@ describe('web font coverage requests', () => {
     })
 
     try {
-      const proxy = resolver as unknown as {
-        withFetchProxy<T>(operation: () => Promise<T>): Promise<T>
-      }
-      await proxy.withFetchProxy(async () => {
-        await fetch('http://ipc.localhost/proxy_http_request', {
-          method: 'POST',
-          body: '{"request":{}}'
-        })
-        await fetch('https://fonts.gstatic.com/font.woff2')
-      })
+      const withFetchProxy = Reflect.get(resolver, 'withFetchProxy') as <T>(
+        operation: () => Promise<T>
+      ) => Promise<T>
+      await Reflect.apply(withFetchProxy, resolver, [
+        async () => {
+          await fetch('http://ipc.localhost/proxy_http_request', {
+            method: 'POST',
+            body: '{"request":{}}'
+          })
+          await fetch('https://fonts.gstatic.com/font.woff2')
+        }
+      ])
     } finally {
       globalThis.fetch = actualFetch
     }
