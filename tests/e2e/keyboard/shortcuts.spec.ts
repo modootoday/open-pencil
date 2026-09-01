@@ -40,6 +40,14 @@ function getUIVisible() {
   })
 }
 
+function setUIVisible(visible: boolean) {
+  return editor.page.evaluate((nextVisible) => {
+    const store = window.openPencil?.getStore?.()
+    if (!store) throw new Error('OpenPencil store not initialized')
+    store.state.showUI = nextVisible
+  }, visible)
+}
+
 function getZoom() {
   return editor.page.evaluate(() => {
     const store = window.openPencil?.getStore?.()
@@ -252,6 +260,68 @@ test.describe('UI toggles', () => {
     await editor.page.keyboard.press('Meta+\\')
     await editor.canvas.waitForRender()
     expect(await getUIVisible()).toBe(before)
+  })
+
+  test('changing UI visibility preserves the mounted scene canvas', async () => {
+    const sceneCanvas = await editor.page
+      .getByTestId('scene-canvas-element')
+      .first()
+      .elementHandle()
+    expect(sceneCanvas).not.toBeNull()
+
+    await setUIVisible(false)
+    await expect(editor.page.getByTestId('editor-show-ui')).toBeVisible()
+
+    const sceneCanvasAfterHide = await editor.page
+      .getByTestId('scene-canvas-element')
+      .first()
+      .elementHandle()
+    expect(sceneCanvasAfterHide).not.toBeNull()
+    expect(
+      await sceneCanvas?.evaluate((before, after) => before === after, sceneCanvasAfterHide)
+    ).toBe(true)
+
+    await setUIVisible(true)
+    await expect(editor.page.getByTestId('left-splitter-handle')).toBeVisible()
+
+    const sceneCanvasAfterRestore = await editor.page
+      .getByTestId('scene-canvas-element')
+      .first()
+      .elementHandle()
+    expect(sceneCanvasAfterRestore).not.toBeNull()
+    expect(
+      await sceneCanvas?.evaluate((before, after) => before === after, sceneCanvasAfterRestore)
+    ).toBe(true)
+  })
+
+  test('crossing the mobile breakpoint preserves the mounted scene canvas', async () => {
+    const desktopSceneCanvas = await editor.page
+      .getByTestId('scene-canvas-element')
+      .first()
+      .elementHandle()
+    expect(desktopSceneCanvas).not.toBeNull()
+
+    await editor.page.setViewportSize({ width: 600, height: 800 })
+    await expect(editor.page.getByTestId('scene-canvas-element').first()).toBeVisible()
+    const mobileSceneCanvas = await editor.page
+      .getByTestId('scene-canvas-element')
+      .first()
+      .elementHandle()
+    expect(mobileSceneCanvas).not.toBeNull()
+    expect(
+      await desktopSceneCanvas?.evaluate((before, after) => before === after, mobileSceneCanvas)
+    ).toBe(true)
+
+    await editor.page.setViewportSize({ width: 1280, height: 800 })
+    await expect(editor.page.getByTestId('left-splitter-handle')).toBeVisible()
+    const restoredSceneCanvas = await editor.page
+      .getByTestId('scene-canvas-element')
+      .first()
+      .elementHandle()
+    expect(restoredSceneCanvas).not.toBeNull()
+    expect(
+      await desktopSceneCanvas?.evaluate((before, after) => before === after, restoredSceneCanvas)
+    ).toBe(true)
   })
 })
 
