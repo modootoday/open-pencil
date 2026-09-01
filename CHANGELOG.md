@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Fixed
+
+- Release raster-backed CanvasKit surfaces completely when retained canvas buffers are replaced.
+
 ### Added
 
 - Choose and persist the app interface language from General settings.

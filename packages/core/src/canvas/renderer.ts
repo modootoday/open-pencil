@@ -29,6 +29,7 @@ import { installRendererDomainMethods } from './renderer/methods'
 import { initializeRendererPaints } from './renderer/paints'
 import * as RenderPipeline from './renderer/pipeline'
 import * as RendererState from './renderer/state'
+import { disposeSurface } from './renderer/surface'
 import * as RenderText from './text'
 export type { MeasurementMode, RenderOverlays, RulerTheme } from './renderer/types'
 import type {
@@ -464,7 +465,7 @@ export class SkiaRenderer {
   }
 
   replaceSurface(surface: Surface): void {
-    this.surface.delete()
+    disposeSurface(this.surface)
     this.surface = surface
     this.sceneBackingAllocationFailed = false
     this.invalidateScenePicture()

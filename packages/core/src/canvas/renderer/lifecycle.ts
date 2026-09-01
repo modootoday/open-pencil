@@ -2,11 +2,13 @@ import type { SkiaRenderer } from '#core/canvas/renderer'
 import { clearSubtreePictureCache } from '#core/canvas/renderer/state'
 import { fontManager } from '#core/text/fonts'
 
+import { disposeSurface } from './surface'
+
 function clearRetainedSceneState(r: SkiaRenderer): void {
   r.scenePicture?.delete()
   r.sceneBacking?.image.delete()
   r.sceneBacking = null
-  r.sceneBackingBuild?.surface.delete()
+  disposeSurface(r.sceneBackingBuild?.surface)
   r.sceneBackingBuild = null
 }
 
@@ -76,5 +78,5 @@ export function destroyRenderer(r: SkiaRenderer): void {
   clearRetainedSceneState(r)
   r._flashPaint?.delete()
   r.profiler.destroy()
-  r.surface.delete()
+  disposeSurface(r.surface)
 }

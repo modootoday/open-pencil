@@ -9,6 +9,10 @@ function deletable<T>() {
   return { delete: mock() } as T & { delete: ReturnType<typeof mock> }
 }
 
+function disposableSurface() {
+  return { dispose: mock() } as Surface
+}
+
 function createRenderer() {
   const renderer: Partial<SkiaRenderer> = {
     destroyed: false,
@@ -56,7 +60,7 @@ function createRenderer() {
     sceneBackingBuild: null,
     _flashPaint: null,
     profiler: { destroy: mock() } as Partial<SkiaRenderer['profiler']> as SkiaRenderer['profiler'],
-    surface: deletable<Surface>()
+    surface: disposableSurface()
   }
   return renderer as SkiaRenderer
 }
@@ -66,10 +70,12 @@ test('destroyRenderer deletes all renderer-owned paints and label fonts', () => 
   const parentOutlinePaint = renderer.parentOutlinePaint
   const sectionTitleFont = renderer.sectionTitleFont
   const componentLabelFont = renderer.componentLabelFont
+  const surface = renderer.surface
 
   destroyRenderer(renderer)
 
   expect(parentOutlinePaint.delete).toHaveBeenCalled()
   expect(sectionTitleFont?.delete).toHaveBeenCalled()
   expect(componentLabelFont?.delete).toHaveBeenCalled()
+  expect(surface.dispose).toHaveBeenCalledTimes(1)
 })

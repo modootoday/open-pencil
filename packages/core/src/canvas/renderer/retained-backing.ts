@@ -13,6 +13,7 @@ import type { SkiaRenderer } from '#core/canvas/renderer'
 import { clearSubtreePictureCache } from '#core/canvas/renderer/state'
 
 import type { RenderLayer } from './pipeline'
+import { disposeSurface } from './surface'
 
 const now = typeof performance !== 'undefined' ? () => performance.now() : () => 0
 const SCENE_BACKING_SCALE = 3
@@ -395,7 +396,7 @@ function installSceneBackingImage(
 }
 
 function cancelSceneBackingBuild(r: SkiaRenderer): void {
-  r.sceneBackingBuild?.surface.delete()
+  disposeSurface(r.sceneBackingBuild?.surface)
   r.sceneBackingBuild = null
 }
 
@@ -472,7 +473,7 @@ function stepSceneBackingBuild(r: SkiaRenderer, sceneVersion: number): boolean {
 
   build.surface.flush()
   const image = build.surface.makeImageSnapshot()
-  build.surface.delete()
+  disposeSurface(build.surface)
   r.sceneBackingBuild = null
   installSceneBackingImage(r, image, build.sceneVersion, build.positionPreviewVersion, backing)
   r.sceneBackingAverageRecordMs = smoothAverage(
@@ -497,7 +498,7 @@ function recordSceneBacking(r: SkiaRenderer, graph: SceneGraph, sceneVersion: nu
   }
   surface.flush()
   const image = surface.makeImageSnapshot()
-  surface.delete()
+  disposeSurface(surface)
   installSceneBackingImage(r, image, sceneVersion, graph.positionPreviewVersion, backing)
   r.sceneBackingAverageRecordMs = smoothAverage(
     r.sceneBackingAverageRecordMs,
