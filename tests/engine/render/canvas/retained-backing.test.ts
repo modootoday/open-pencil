@@ -44,6 +44,7 @@ function createRenderer(surfaceFactory: (info: ImageInfo) => Surface | null) {
     sceneBacking: null,
     sceneBackingSurface: null,
     sceneBackingBuild: null,
+    retainedSceneBackingEnabled: true,
     sceneBackingAllocationFailed: false,
     sceneBackingNeedsCrispRender: false,
     sceneBackingPreviewUntil: 0,
