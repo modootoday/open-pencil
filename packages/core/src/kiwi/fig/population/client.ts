@@ -18,6 +18,13 @@ const MAX_FIG_POPULATION_WORKER_NODES = 200_000
 const FIG_POPULATION_WORKER_TIMEOUT_MS = 30_000
 const populationWorkers = new WeakMap<SceneGraph, FigPopulationWorker>()
 
+export interface FigPopulationWorkerHandle {
+  onmessage: Worker['onmessage']
+  onerror: Worker['onerror']
+  postMessage: (message: unknown, transfer: Transferable[]) => void
+  terminate: () => void
+}
+
 export interface FigPopulationWorkerTelemetry {
   event: 'registered' | 'populate' | 'fallback' | 'stale' | 'terminated'
   reason?: 'oversized' | 'graph-mutation' | 'worker-error'
@@ -33,7 +40,18 @@ function emitTelemetry(detail: FigPopulationWorkerTelemetry): void {
   globalThis.dispatchEvent(new CustomEvent('openpencil:fig-population-worker', { detail }))
 }
 
-export function registerFigPopulationWorker(graph: SceneGraph, worker: Worker): void {
+export function registerFigPopulationWorker(
+  graph: SceneGraph,
+  worker: FigPopulationWorkerHandle,
+  env: { DEV?: boolean } = import.meta.env
+): void {
+  // Production page switches populate from the main graph's lazy import context.
+  // Keeping the parse worker alive here retains its complete graph as well as the
+  // deserialized main-thread graph, so every document reload leaks another copy.
+  if (!isDevelopmentBuild(env)) {
+    worker.terminate()
+    return
+  }
   if (graph.nodes.size > MAX_FIG_POPULATION_WORKER_NODES) {
     emitTelemetry({ event: 'fallback', reason: 'oversized' })
     worker.terminate()
@@ -66,7 +84,10 @@ export function createFigPopulationWorker(graph: SceneGraph): FigPopulationWorke
   return populationWorkers.get(graph) ?? null
 }
 
-function createPopulationWorkerClient(graph: SceneGraph, worker: Worker): FigPopulationWorker {
+function createPopulationWorkerClient(
+  graph: SceneGraph,
+  worker: FigPopulationWorkerHandle
+): FigPopulationWorker {
   const pending = new Map<
     string,
     {
