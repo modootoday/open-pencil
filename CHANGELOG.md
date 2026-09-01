@@ -65,6 +65,7 @@
 
 ### Fixed
 
+- Preserve nested layer ownership when an imported canvas GUID matches a generated SceneGraph node ID, preventing children from moving to another page after reopening a `.fig` file.
 - Load legacy Windows font subfamilies such as Arial Narrow from their installed faces, keep Tauri internal IPC outside the web-font fetch proxy, skip unsafe variable system faces before CanvasKit registration, transfer proxied HTTP bodies as Base64 instead of JSON byte arrays, and bound desktop font-provider responses so font resolution cannot exhaust the WebView renderer.
 - Synchronize automation viewport fitting with the live editor so page-targeted MCP renders remain visible after page switches.
 - Synchronize automation page switches and node selections with the live editor view.
