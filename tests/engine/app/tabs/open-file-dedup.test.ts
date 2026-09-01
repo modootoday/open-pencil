@@ -47,6 +47,15 @@ function makeHandle(
 }
 
 describe('file identity', () => {
+  test('matches equivalent Windows paths across separator and casing differences', async () => {
+    await expect(
+      fileIdentitiesMatch(
+        { handle: null, path: 'D:\\Workspace\\Design\\Production.fig' },
+        { handle: null, path: 'd:/workspace/design/production.fig' }
+      )
+    ).resolves.toBe(true)
+  })
+
   test('matches equivalent handles without using file names as identity', async () => {
     const stored = makeHandle('design.fig', async (other) => other.name === 'alias.fig')
     const alias = makeHandle('alias.fig', async () => false)

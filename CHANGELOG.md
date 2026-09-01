@@ -7,6 +7,7 @@
 - Release raster-backed CanvasKit surfaces completely when retained canvas buffers are replaced.
 - Disable monolithic retained scene snapshots by default and reuse opt-in backing surfaces to prevent WebView memory growth.
 - Terminate unused production FIG parse workers so reopening a document does not retain duplicate scene graphs.
+- Reuse the same document tab when equivalent Windows paths differ only by slash direction or casing.
 
 ### Added
 

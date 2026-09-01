@@ -8,6 +8,15 @@ type IdentifiedTab = {
   store: IdentitySource
 }
 
+function isWindowsPath(path: string): boolean {
+  return /^[a-z]:[\\/]/i.test(path) || path.startsWith('\\\\')
+}
+
+function pathsMatch(first: string, second: string): boolean {
+  if (!isWindowsPath(first) || !isWindowsPath(second)) return first === second
+  return first.replaceAll('\\', '/').toLowerCase() === second.replaceAll('\\', '/').toLowerCase()
+}
+
 export function hasFileIdentity(identity: DocumentSourceIdentity): boolean {
   return !!(identity.handle || identity.path)
 }
@@ -29,7 +38,7 @@ export async function fileIdentitiesMatch(
   first: DocumentSourceIdentity,
   second: DocumentSourceIdentity
 ): Promise<boolean> {
-  if (first.path && second.path && first.path === second.path) return true
+  if (first.path && second.path && pathsMatch(first.path, second.path)) return true
   return handlesMatch(first.handle, second.handle)
 }
 
