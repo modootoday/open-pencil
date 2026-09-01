@@ -128,9 +128,8 @@ export class SkiaRenderer {
     width: number
     height: number
   } | null = null
-  // Monolithic snapshots can allocate a new 64 MB GPU backing on every scene mutation.
-  // Keep the bounded picture renderer as the production default until tiled backing is available.
-  retainedSceneBackingEnabled = false
+  // The retained surface is allocation-bounded and reused across scene mutations.
+  retainedSceneBackingEnabled = true
   sceneBackingPreviewUntil = 0
   sceneBackingNeedsCrispRender = false
   sceneBackingAllocationFailed = false
