@@ -5,6 +5,7 @@
 ### Fixed
 
 - Release raster-backed CanvasKit surfaces completely when retained canvas buffers are replaced.
+- Reuse retained scene backing surfaces across document mutations to prevent WebView memory growth.
 
 ### Added
 

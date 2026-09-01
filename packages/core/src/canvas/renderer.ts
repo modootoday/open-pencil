@@ -123,6 +123,11 @@ export class SkiaRenderer {
     worldWidth: number
     worldHeight: number
   } | null = null
+  sceneBackingSurface: {
+    surface: Surface
+    width: number
+    height: number
+  } | null = null
   sceneBackingPreviewUntil = 0
   sceneBackingNeedsCrispRender = false
   sceneBackingAllocationFailed = false

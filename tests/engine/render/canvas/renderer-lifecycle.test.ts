@@ -57,6 +57,7 @@ function createRenderer() {
     subtreePictureCache: new Map(),
     scenePicture: null,
     sceneBacking: null,
+    sceneBackingSurface: null,
     sceneBackingBuild: null,
     _flashPaint: null,
     profiler: { destroy: mock() } as Partial<SkiaRenderer['profiler']> as SkiaRenderer['profiler'],
@@ -71,6 +72,8 @@ test('destroyRenderer deletes all renderer-owned paints and label fonts', () => 
   const sectionTitleFont = renderer.sectionTitleFont
   const componentLabelFont = renderer.componentLabelFont
   const surface = renderer.surface
+  const retainedSurface = disposableSurface()
+  renderer.sceneBackingSurface = { surface: retainedSurface, width: 100, height: 100 }
 
   destroyRenderer(renderer)
 
@@ -78,4 +81,5 @@ test('destroyRenderer deletes all renderer-owned paints and label fonts', () => 
   expect(sectionTitleFont?.delete).toHaveBeenCalled()
   expect(componentLabelFont?.delete).toHaveBeenCalled()
   expect(surface.dispose).toHaveBeenCalledTimes(1)
+  expect(retainedSurface.dispose).toHaveBeenCalledTimes(1)
 })

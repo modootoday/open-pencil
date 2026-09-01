@@ -1,7 +1,5 @@
 import type { SkiaRenderer } from '#core/canvas/renderer'
 
-import { disposeSurface } from './surface'
-
 export function invalidateScenePicture(r: SkiaRenderer): void {
   r.scenePicture?.delete()
   r.scenePicture = null
@@ -9,7 +7,6 @@ export function invalidateScenePicture(r: SkiaRenderer): void {
   r.scenePictureFontGeneration = -1
   r.sceneBacking?.image.delete()
   r.sceneBacking = null
-  disposeSurface(r.sceneBackingBuild?.surface)
   r.sceneBackingBuild = null
 }
 

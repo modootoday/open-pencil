@@ -195,15 +195,26 @@ function sceneBackingGeometry(r: SkiaRenderer) {
 
 function createSceneBackingSurface(r: SkiaRenderer, width: number, height: number): Surface | null {
   if (r.sceneBackingAllocationFailed) return null
+  const deviceWidth = Math.ceil(width * r.dpr)
+  const deviceHeight = Math.ceil(height * r.dpr)
+  const cached = r.sceneBackingSurface
+  if (cached?.width === deviceWidth && cached.height === deviceHeight) return cached.surface
+
+  disposeSurface(cached?.surface)
+  r.sceneBackingSurface = null
   const info = {
-    width: Math.ceil(width * r.dpr),
-    height: Math.ceil(height * r.dpr),
+    width: deviceWidth,
+    height: deviceHeight,
     colorType: r.ck.ColorType.RGBA_8888,
     alphaType: r.ck.AlphaType.Premul,
     colorSpace: r.ck.ColorSpace.SRGB
   }
   try {
-    return r.surface.makeSurface(info)
+    const surface = r.surface.makeSurface(info) as Surface | null
+    if (surface) {
+      r.sceneBackingSurface = { surface, width: deviceWidth, height: deviceHeight }
+    }
+    return surface
   } catch (error) {
     r.sceneBackingAllocationFailed = true
     console.warn(
@@ -396,7 +407,6 @@ function installSceneBackingImage(
 }
 
 function cancelSceneBackingBuild(r: SkiaRenderer): void {
-  disposeSurface(r.sceneBackingBuild?.surface)
   r.sceneBackingBuild = null
 }
 
@@ -473,7 +483,6 @@ function stepSceneBackingBuild(r: SkiaRenderer, sceneVersion: number): boolean {
 
   build.surface.flush()
   const image = build.surface.makeImageSnapshot()
-  disposeSurface(build.surface)
   r.sceneBackingBuild = null
   installSceneBackingImage(r, image, build.sceneVersion, build.positionPreviewVersion, backing)
   r.sceneBackingAverageRecordMs = smoothAverage(
@@ -498,7 +507,6 @@ function recordSceneBacking(r: SkiaRenderer, graph: SceneGraph, sceneVersion: nu
   }
   surface.flush()
   const image = surface.makeImageSnapshot()
-  disposeSurface(surface)
   installSceneBackingImage(r, image, sceneVersion, graph.positionPreviewVersion, backing)
   r.sceneBackingAverageRecordMs = smoothAverage(
     r.sceneBackingAverageRecordMs,

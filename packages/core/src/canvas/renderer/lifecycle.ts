@@ -8,7 +8,8 @@ function clearRetainedSceneState(r: SkiaRenderer): void {
   r.scenePicture?.delete()
   r.sceneBacking?.image.delete()
   r.sceneBacking = null
-  disposeSurface(r.sceneBackingBuild?.surface)
+  disposeSurface(r.sceneBackingSurface?.surface)
+  r.sceneBackingSurface = null
   r.sceneBackingBuild = null
 }
 

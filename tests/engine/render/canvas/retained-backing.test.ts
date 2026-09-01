@@ -9,6 +9,7 @@ import {
   computeRetainedSubtreeBounds,
   renderSceneBacking
 } from '#core/canvas/renderer/retained-backing'
+import { invalidateScenePicture } from '#core/canvas/renderer/state'
 
 function createRenderer(surfaceFactory: (info: ImageInfo) => Surface | null) {
   const renderer: Partial<SkiaRenderer> = {
@@ -41,6 +42,7 @@ function createRenderer(surfaceFactory: (info: ImageInfo) => Surface | null) {
     pageColor: { r: 1, g: 1, b: 1 },
     pageId: 'page',
     sceneBacking: null,
+    sceneBackingSurface: null,
     sceneBackingBuild: null,
     sceneBackingAllocationFailed: false,
     sceneBackingNeedsCrispRender: false,
@@ -79,6 +81,22 @@ function createGraph(positionPreviewVersion = 0) {
     getAbsolutePosition: mock(() => ({ x: 0, y: 0 }))
   }
   return graph as SceneGraph
+}
+
+function createRetainedSurface() {
+  const canvas = {
+    clear: mock(),
+    save: mock(),
+    scale: mock(),
+    translate: mock(),
+    restore: mock()
+  } as Partial<Canvas> as Canvas
+  return {
+    getCanvas: mock(() => canvas),
+    flush: mock(),
+    makeImageSnapshot: mock(() => ({ delete: mock() }) as CKImage),
+    dispose: mock()
+  } as Partial<Surface> as Surface
 }
 
 test('retained subtree bounds include descendants transformed by rotated ancestors', () => {
@@ -183,6 +201,21 @@ test('retained scene backing preserves the full margin when it fits the allocati
   renderSceneBacking(r, createCanvas(), createGraph(), 1)
 
   expect(requests[0]).toMatchObject({ width: 2400, height: 1800 })
+})
+
+test('retained scene backing reuses a matching offscreen surface across scene invalidations', () => {
+  const surface = createRetainedSurface()
+  const r = createRenderer(() => surface)
+  const canvas = createCanvas()
+  const graph = createGraph()
+
+  expect(renderSceneBacking(r, canvas, graph, 1)).toBe(true)
+  invalidateScenePicture(r)
+  expect(renderSceneBacking(r, canvas, graph, 2)).toBe(true)
+
+  expect(r.surface.makeSurface).toHaveBeenCalledTimes(1)
+  expect(surface.makeImageSnapshot).toHaveBeenCalledTimes(2)
+  expect(surface.dispose).not.toHaveBeenCalled()
 })
 
 test('retained scene backing reports a throwing allocation and disables further attempts', () => {
