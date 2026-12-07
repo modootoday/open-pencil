@@ -299,7 +299,7 @@ pub enum Command {
     Export {
         /// Path to the document file
         file: PathBuf,
-        /// Output export format (markdown, spec, svg, jsx, tailwind-jsx, html, vue, react, component-map)
+        /// Output export format (markdown, spec, svg, jsx, tailwind-jsx, html, vue, react, component-map, storybook)
         #[arg(long, default_value = "markdown")]
         format: String,
         /// Zero-based page index
@@ -990,10 +990,19 @@ fn execute_lint<D: DocumentEngine, P: PluginHostApi>(
     }
 
     let raw = plugins.run_command("lint", "check", serde_json::Value::Object(lint_input))?;
+    let lua_fix_ops: Vec<PatchOp> = raw
+        .get("fix_ops")
+        .filter(|v| v.as_array().is_some_and(|arr| !arr.is_empty()))
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
     let mut report: format::LintCommandReport = serde_json::from_value(raw)?;
 
     if fix {
-        let fix_ops = build_lint_fix_ops(engine, &input_path, &report.issues)?;
+        let fix_ops = if !lua_fix_ops.is_empty() {
+            lua_fix_ops
+        } else {
+            build_lint_fix_ops(engine, &input_path, &report.issues)?
+        };
         if !fix_ops.is_empty() {
             let patch_report =
                 engine.patch_file(&input_path, output_path.as_deref(), &fix_ops, !write)?;

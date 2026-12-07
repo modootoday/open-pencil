@@ -877,7 +877,7 @@ mod tests {
                 json!(null),
             )
             .unwrap();
-        assert_eq!(ok["formats"], json!(1));
+        assert_eq!(ok["formats"], json!(2));
         assert_eq!(ok["pages"], json!(1));
         assert_eq!(ok["nodes"], json!(2));
         assert_eq!(ok["node_name"], json!("Card"));

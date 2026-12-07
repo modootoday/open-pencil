@@ -5,8 +5,8 @@ use std::net::SocketAddr;
 use clap::Subcommand;
 use open_pencil_core::{DocumentEngine, SafeRoot};
 use open_pencil_lua::PluginHostApi;
-use open_pencil_mcp::McpServer;
 use open_pencil_mcp::protocol::{JsonRpcRequest, JsonRpcResponse, METHOD_NOT_FOUND};
+use open_pencil_mcp::{McpServer, ToolPolicy};
 use serde_json::{Value, json};
 
 use crate::{Cli, CliError, format};
@@ -75,19 +75,24 @@ impl CliToolPolicy {
 }
 
 fn is_eval_tool_name(name: &str) -> bool {
-    name == "eval" || name == "fig_eval" || name == "plugin_eval" || name.ends_with(":eval")
+    matches!(name, "eval" | "fig_eval" | "lua_eval" | "plugin_eval") || name.ends_with(":eval")
 }
 
-/// Builds an `McpServer` confined to `safe_root`.
+/// Builds an `McpServer` confined to `safe_root` with CLI `ToolPolicy` applied.
 #[must_use]
 pub(crate) fn build_mcp_server<D: DocumentEngine, P: PluginHostApi>(
     engine: D,
     plugins: P,
     safe_root: SafeRoot,
-    _policy: &CliToolPolicy,
+    policy: &CliToolPolicy,
 ) -> McpServer<D, P> {
-    // coordinator wires McpServer::with_tool_policy(ToolPolicy { ... }) in Wave 8
-    McpServer::new(engine, plugins).with_safe_root(safe_root)
+    let mcp_policy = ToolPolicy {
+        disabled_tools: policy.disabled_tools.iter().cloned().collect(),
+        allow_eval: policy.allow_eval,
+    };
+    McpServer::new(engine, plugins)
+        .with_safe_root(safe_root)
+        .with_tool_policy(mcp_policy)
 }
 
 /// Renders ready-to-paste MCP client JSON configuration for `openpencil mcp config`.

@@ -31,7 +31,8 @@ impl ToolPolicy {
     /// Returns `true` if `tool_name` is an evaluation tool gated by `allow_eval`.
     #[must_use]
     pub fn is_eval_tool(tool_name: &str) -> bool {
-        matches!(tool_name, "eval" | "fig_eval" | "lua_eval") || tool_name.ends_with(":eval")
+        matches!(tool_name, "eval" | "fig_eval" | "lua_eval" | "plugin_eval")
+            || tool_name.ends_with(":eval")
     }
 
     /// Returns `true` if `tool_name` is permitted by this policy.

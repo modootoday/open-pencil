@@ -18,6 +18,22 @@ const MAX_ENTRY_DECOMPRESSED_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TOTAL_DECOMPRESSED_BYTES: usize = 16 * 1024 * 1024;
 const MAX_LAYER_DEPTH: usize = 128;
 
+fn validate_raw_zip_entry_path(raw: &[u8]) -> Result<(), CoreError> {
+    let raw_str = std::str::from_utf8(raw).map_err(|_| invalid_data("non-UTF-8 ZIP entry path"))?;
+    if raw_str.is_empty()
+        || raw_str.starts_with('/')
+        || raw_str.starts_with('\\')
+        || raw_str.contains('\\')
+        || raw_str.contains(':')
+        || raw_str.contains('\0')
+        || raw_str.contains("..")
+        || raw_str.split(['/', '\\']).any(|seg| seg == "..")
+    {
+        return Err(invalid_data(format!("unsafe ZIP entry path `{raw_str}`")));
+    }
+    Ok(())
+}
+
 fn invalid_data(msg: impl Into<String>) -> CoreError {
     CoreError::Io(Error::new(ErrorKind::InvalidData, msg.into()))
 }
@@ -77,6 +93,7 @@ pub fn inspect_sketch_bytes(
         }
 
         let entry = entry_res.map_err(|_| invalid_data("malformed ZIP entry header"))?;
+        validate_raw_zip_entry_path(entry.file_path().as_bytes())?;
         let normalized = entry
             .file_path()
             .try_normalize()
@@ -692,5 +709,40 @@ mod tests {
         let count_bomb = build_zip(&too_many_refs);
         let count_err = inspect_sketch_bytes("count-bomb.sketch", &count_bomb).unwrap_err();
         assert!(matches!(count_err, CoreError::Io(_)));
+    }
+
+    #[test]
+    fn rejects_unsafe_raw_zip_entry_paths_before_normalization() {
+        for bad_path in [
+            "../meta.json",
+            "/meta.json",
+            "pages/../meta.json",
+            "\\meta.json",
+            "pages\\sub.json",
+            "C:/meta.json",
+            "foo\0bar.json",
+        ] {
+            let placeholder = "a".repeat(bad_path.len());
+            let mut zip = build_zip(&[(&placeholder, br#"{"appVersion":"99.1"}"#, false)]);
+            let needle = placeholder.as_bytes();
+            let replacement = bad_path.as_bytes();
+            let mut replaced = 0usize;
+            for i in 0..=zip.len().saturating_sub(needle.len()) {
+                if &zip[i..i + needle.len()] == needle {
+                    zip[i..i + needle.len()].copy_from_slice(replacement);
+                    replaced += 1;
+                }
+            }
+            assert!(
+                replaced >= 2,
+                "expected local+central headers patched for `{bad_path}`"
+            );
+            let err = inspect_sketch_bytes("malicious.sketch", &zip)
+                .expect_err("unsafe raw ZIP entry path must be rejected");
+            assert!(
+                matches!(err, CoreError::Io(_)),
+                "unexpected error for `{bad_path}`: {err}"
+            );
+        }
     }
 }
