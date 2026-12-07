@@ -7,8 +7,11 @@ pub mod render;
 pub mod safe_root;
 
 pub use contract::{
-    CoreError, DiffEntry, DiffReport, DocumentEngine, DocumentInfo, FormatInfo, LayerMatch,
-    NodeSummary, PageSummary, PageTree, VariableCollectionSummary, VariableSummary,
+    AutoLayoutSummary, ComponentSummary, CoreError, DiffEntry, DiffReport, DocumentEngine,
+    DocumentInfo, FontSummary, FormatInfo, LayerBindingSummary, LayerMatch, NodeBounds, NodeDetail,
+    NodeDiffReport, NodePropertyDiff, NodeSummary, PageSummary, PageTree, PaintSummary,
+    ResolvedCollectionSummary, ResolvedLiteral, ResolvedVariableEntry, ResolvedVariablesReport,
+    SpecSummary, TextStyleSummary, VariableCollectionSummary, VariableModeSummary, VariableSummary,
     VariablesSummary, supported_formats,
 };
 pub use fig_engine::FigDocumentEngine;
