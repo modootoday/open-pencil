@@ -562,7 +562,6 @@ dependencies = [
  "op-lua",
  "serde",
  "serde_json",
- "thiserror",
  "tiny_http_dh",
 ]
 
