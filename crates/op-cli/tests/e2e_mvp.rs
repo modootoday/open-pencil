@@ -101,13 +101,15 @@ fn e2e_cli_runs_all_official_lua_plugins_against_real_fixtures() {
         .iter()
         .filter_map(|p| p["name"].as_str())
         .collect();
-    for expected in ["analyze", "export", "hello", "lint", "tokens"] {
+    for expected in [
+        "analyze", "drawio", "export", "hello", "lint", "mermaid", "pen", "tokens",
+    ] {
         assert!(names.contains(&expected), "missing plugin {expected}");
     }
 
     let verify_raw = run_cli(&["--json", "plugin", "verify", "--lockfile", "plugins.lock"]);
     let verify_report: Value = serde_json::from_str(&verify_raw).expect("valid verify json");
-    assert_eq!(verify_report["verified_count"], 5);
+    assert_eq!(verify_report["verified_count"], 8);
 
     let hello_raw = run_cli(&[
         "plugin",

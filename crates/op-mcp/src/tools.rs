@@ -92,6 +92,22 @@ pub fn core_tool_definitions() -> Vec<McpToolDefinition> {
         McpToolDefinition {
             name: "fig_node".to_owned(),
             description: "Inspect a single node summary by ID on a page".to_owned(),
+            input_schema: node_lookup_schema(),
+            annotations: ToolAnnotations::read_only(),
+        },
+        McpToolDefinition {
+            name: "fig_node_detail".to_owned(),
+            description:
+                "Return detailed node properties (bounds, paints, text, layout, bound variables) by ID on a page"
+                    .to_owned(),
+            input_schema: node_lookup_schema(),
+            annotations: ToolAnnotations::read_only(),
+        },
+        McpToolDefinition {
+            name: "fig_page_details".to_owned(),
+            description:
+                "Return detailed node properties for a page with optional max_depth and cursor pagination"
+                    .to_owned(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -105,12 +121,22 @@ pub fn core_tool_definitions() -> Vec<McpToolDefinition> {
                         "default": 0,
                         "description": "Zero-based page index (defaults to 0)",
                     },
-                    "node_id": {
+                    "max_depth": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "description": "Optional maximum traversal depth from the page root",
+                    },
+                    "cursor": {
                         "type": "string",
-                        "description": "Canonical node GUID string (for example, 1:2)",
+                        "description": "Opaque decimal offset cursor returned as nextCursor",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Maximum number of node details returned per page",
                     },
                 },
-                "required": ["path", "node_id"],
+                "required": ["path"],
             }),
             annotations: ToolAnnotations::read_only(),
         },
@@ -202,28 +228,130 @@ pub fn core_tool_definitions() -> Vec<McpToolDefinition> {
             annotations: ToolAnnotations::read_only(),
         },
         McpToolDefinition {
-            name: "fig_diff".to_owned(),
-            description: "Compute a deterministic structural diff between two .fig files on a page"
-                .to_owned(),
+            name: "fig_resolved_variables".to_owned(),
+            description:
+                "Return variable collections, modes, and resolved literal values in a .fig document"
+                    .to_owned(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
-                    "before": {
+                    "path": {
                         "type": "string",
-                        "description": "Path to the baseline .fig file",
+                        "description": "Path to the .fig, .jam, or .deck file",
                     },
-                    "after": {
+                    "mode": {
                         "type": "string",
-                        "description": "Path to the updated .fig file",
+                        "description": "Optional mode ID or mode name to resolve values against",
+                    },
+                },
+                "required": ["path"],
+            }),
+            annotations: ToolAnnotations::read_only(),
+        },
+        McpToolDefinition {
+            name: "fig_components".to_owned(),
+            description:
+                "List components and component sets in a .fig document with optional cursor pagination"
+                    .to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Path to the .fig, .jam, or .deck file",
+                    },
+                    "cursor": {
+                        "type": "string",
+                        "description": "Opaque decimal offset cursor",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Maximum items to return",
+                    },
+                },
+                "required": ["path"],
+            }),
+            annotations: ToolAnnotations::read_only(),
+        },
+        McpToolDefinition {
+            name: "fig_bindings".to_owned(),
+            description:
+                "List layer variable bindings in a .fig document with optional page filter and cursor pagination"
+                    .to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Path to the .fig, .jam, or .deck file",
                     },
                     "page_index": {
                         "type": "integer",
                         "minimum": 0,
-                        "default": 0,
-                        "description": "Zero-based page index to compare (defaults to 0)",
+                        "description": "Optional zero-based page index filter",
+                    },
+                    "cursor": {
+                        "type": "string",
+                        "description": "Opaque decimal offset cursor",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Maximum items to return",
                     },
                 },
-                "required": ["before", "after"],
+                "required": ["path"],
+            }),
+            annotations: ToolAnnotations::read_only(),
+        },
+        McpToolDefinition {
+            name: "fig_fonts".to_owned(),
+            description: "List font families, styles, and usage counts in a .fig document"
+                .to_owned(),
+            input_schema: path_only_schema("Path to the .fig, .jam, or .deck file"),
+            annotations: ToolAnnotations::read_only(),
+        },
+        McpToolDefinition {
+            name: "fig_specs".to_owned(),
+            description: "List design specification nodes in a .fig document".to_owned(),
+            input_schema: path_only_schema("Path to the .fig, .jam, or .deck file"),
+            annotations: ToolAnnotations::read_only(),
+        },
+        McpToolDefinition {
+            name: "fig_diff".to_owned(),
+            description: "Compute a deterministic structural diff between two .fig files on a page"
+                .to_owned(),
+            input_schema: diff_schema(),
+            annotations: ToolAnnotations::read_only(),
+        },
+        McpToolDefinition {
+            name: "fig_diff_nodes".to_owned(),
+            description:
+                "Compute a property-level node diff (added, removed, changed) between two .fig files on a page"
+                    .to_owned(),
+            input_schema: diff_schema(),
+            annotations: ToolAnnotations::read_only(),
+        },
+        McpToolDefinition {
+            name: "fig_preview_patch".to_owned(),
+            description:
+                "Preview PatchOp changes on a .fig document in dry-run mode without writing to disk"
+                    .to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Path to the input .fig file",
+                    },
+                    "ops": {
+                        "type": "array",
+                        "items": { "type": "object" },
+                        "description": "Array of PatchOp objects (rename_node, set_text, set_visible, set_opacity, set_solid_fill, set_variable_*)",
+                    },
+                },
+                "required": ["path", "ops"],
             }),
             annotations: ToolAnnotations::read_only(),
         },
@@ -335,45 +463,41 @@ pub fn dispatch_tool_call<D: DocumentEngine, P: PluginHostApi>(
 
     match name {
         "fig_formats" => serialize_tool_success(Some(name), &engine.formats()),
-        "fig_info" => {
-            let path = required_non_empty_str(&args, "path")?;
-            let result = resolve_path(safe_root, &path).and_then(|resolved| engine.info(&resolved));
-            core_result_to_mcp(Some(name), result)
-        }
-        "fig_pages" => {
-            let path = required_non_empty_str(&args, "path")?;
-            let result =
-                resolve_path(safe_root, &path).and_then(|resolved| engine.pages(&resolved));
-            core_result_to_mcp(Some(name), result)
-        }
+        "fig_info" => dispatch_path_tool(safe_root, &args, name, |p| engine.info(p)),
+        "fig_pages" => dispatch_path_tool(safe_root, &args, name, |p| engine.pages(p)),
         "fig_tree" => dispatch_fig_tree(engine, safe_root, &args, name),
-        "fig_node" => {
-            let path = required_non_empty_str(&args, "path")?;
-            let page_index = usize_or_default(&args, "page_index", 0)?;
-            let node_id = required_non_empty_str(&args, "node_id")?;
-            let result = resolve_path(safe_root, &path)
-                .and_then(|resolved| engine.node(&resolved, page_index, &node_id));
-            core_result_to_mcp(Some(name), result)
+        "fig_node" => dispatch_node_tool(safe_root, &args, name, |p, page_index, node_id| {
+            engine.node(p, page_index, node_id)
+        }),
+        "fig_node_detail" => {
+            dispatch_node_tool(safe_root, &args, name, |p, page_index, node_id| {
+                engine.node_detail(p, page_index, node_id)
+            })
         }
+        "fig_page_details" => dispatch_fig_page_details(engine, safe_root, &args, name),
         "fig_find" => dispatch_fig_find(engine, safe_root, &args, name),
         "fig_query" => dispatch_fig_query(engine, safe_root, &args, name),
-        "fig_variables" => {
+        "fig_variables" => dispatch_path_tool(safe_root, &args, name, |p| engine.variables(p)),
+        "fig_resolved_variables" => {
             let path = required_non_empty_str(&args, "path")?;
-            let result =
-                resolve_path(safe_root, &path).and_then(|resolved| engine.variables(&resolved));
+            let mode = optional_non_empty_str(&args, "mode")?;
+            let result = resolve_path(safe_root, &path)
+                .and_then(|resolved| engine.resolved_variables(&resolved, mode.as_deref()));
             core_result_to_mcp(Some(name), result)
         }
-        "fig_diff" => {
-            let before = required_non_empty_str(&args, "before")?;
-            let after = required_non_empty_str(&args, "after")?;
-            let page_index = usize_or_default(&args, "page_index", 0)?;
-            let result = resolve_path(safe_root, &before).and_then(|before_resolved| {
-                resolve_path(safe_root, &after).and_then(|after_resolved| {
-                    engine.diff_files(&before_resolved, &after_resolved, page_index)
-                })
-            });
-            core_result_to_mcp(Some(name), result)
+        "fig_components" => dispatch_fig_components(engine, safe_root, &args, name),
+        "fig_bindings" => dispatch_fig_bindings(engine, safe_root, &args, name),
+        "fig_fonts" => dispatch_path_tool(safe_root, &args, name, |p| engine.fonts(p)),
+        "fig_specs" => dispatch_path_tool(safe_root, &args, name, |p| engine.specs(p)),
+        "fig_diff" => dispatch_diff_tool(safe_root, &args, name, |before, after, page_index| {
+            engine.diff_files(before, after, page_index)
+        }),
+        "fig_diff_nodes" => {
+            dispatch_diff_tool(safe_root, &args, name, |before, after, page_index| {
+                engine.diff_nodes(before, after, page_index)
+            })
         }
+        "fig_preview_patch" => dispatch_fig_preview_patch(engine, safe_root, &args, name),
         "fig_patch" => dispatch_fig_patch(engine, safe_root, &args, name),
         #[cfg(feature = "render")]
         "fig_preview" => dispatch_fig_preview(engine, plugins, safe_root, &args),
@@ -460,7 +584,7 @@ fn dispatch_fig_find<D: DocumentEngine>(
         matches.retain(|m| allowed.contains(&m.kind.to_ascii_uppercase()));
     }
 
-    paginate_matches(tool_name, &matches, cursor, limit)
+    paginate_items(tool_name, &matches, cursor, limit)
 }
 
 fn dispatch_fig_query<D: DocumentEngine>(
@@ -487,7 +611,126 @@ fn dispatch_fig_query<D: DocumentEngine>(
         matches.retain(|m| allowed.contains(&m.kind.to_ascii_uppercase()));
     }
 
-    paginate_matches(tool_name, &matches, cursor, limit)
+    paginate_items(tool_name, &matches, cursor, limit)
+}
+
+fn dispatch_fig_page_details<D: DocumentEngine>(
+    engine: &D,
+    safe_root: Option<&SafeRoot>,
+    args: &Map<String, Value>,
+    tool_name: &str,
+) -> Result<Value, ToolDispatchError> {
+    let path = required_non_empty_str(args, "path")?;
+    let page_index = usize_or_default(args, "page_index", 0)?;
+    let max_depth = optional_usize(args, "max_depth")?;
+    let cursor = optional_cursor(args)?;
+    let limit = optional_positive_usize(args, "limit")?;
+
+    let items = match resolve_path(safe_root, &path)
+        .and_then(|resolved| engine.page_details(&resolved, page_index, max_depth))
+    {
+        Ok(items) => items,
+        Err(err) => return Ok(tool_result_err(err.to_string())),
+    };
+
+    paginate_items(tool_name, &items, cursor, limit)
+}
+
+fn dispatch_fig_components<D: DocumentEngine>(
+    engine: &D,
+    safe_root: Option<&SafeRoot>,
+    args: &Map<String, Value>,
+    tool_name: &str,
+) -> Result<Value, ToolDispatchError> {
+    let path = required_non_empty_str(args, "path")?;
+    let cursor = optional_cursor(args)?;
+    let limit = optional_positive_usize(args, "limit")?;
+
+    let items =
+        match resolve_path(safe_root, &path).and_then(|resolved| engine.components(&resolved)) {
+            Ok(items) => items,
+            Err(err) => return Ok(tool_result_err(err.to_string())),
+        };
+
+    paginate_items(tool_name, &items, cursor, limit)
+}
+
+fn dispatch_fig_bindings<D: DocumentEngine>(
+    engine: &D,
+    safe_root: Option<&SafeRoot>,
+    args: &Map<String, Value>,
+    tool_name: &str,
+) -> Result<Value, ToolDispatchError> {
+    let path = required_non_empty_str(args, "path")?;
+    let page_index = optional_usize(args, "page_index")?;
+    let cursor = optional_cursor(args)?;
+    let limit = optional_positive_usize(args, "limit")?;
+
+    let items = match resolve_path(safe_root, &path)
+        .and_then(|resolved| engine.bindings(&resolved, page_index))
+    {
+        Ok(items) => items,
+        Err(err) => return Ok(tool_result_err(err.to_string())),
+    };
+
+    paginate_items(tool_name, &items, cursor, limit)
+}
+
+fn dispatch_path_tool<T: Serialize>(
+    safe_root: Option<&SafeRoot>,
+    args: &Map<String, Value>,
+    tool_name: &str,
+    f: impl FnOnce(&Path) -> Result<T, CoreError>,
+) -> Result<Value, ToolDispatchError> {
+    let path = required_non_empty_str(args, "path")?;
+    let result = resolve_path(safe_root, &path).and_then(|resolved| f(&resolved));
+    core_result_to_mcp(Some(tool_name), result)
+}
+
+fn dispatch_node_tool<T: Serialize>(
+    safe_root: Option<&SafeRoot>,
+    args: &Map<String, Value>,
+    tool_name: &str,
+    f: impl FnOnce(&Path, usize, &str) -> Result<T, CoreError>,
+) -> Result<Value, ToolDispatchError> {
+    let path = required_non_empty_str(args, "path")?;
+    let page_index = usize_or_default(args, "page_index", 0)?;
+    let node_id = required_non_empty_str(args, "node_id")?;
+    let result =
+        resolve_path(safe_root, &path).and_then(|resolved| f(&resolved, page_index, &node_id));
+    core_result_to_mcp(Some(tool_name), result)
+}
+
+fn dispatch_diff_tool<T: Serialize>(
+    safe_root: Option<&SafeRoot>,
+    args: &Map<String, Value>,
+    tool_name: &str,
+    f: impl FnOnce(&Path, &Path, usize) -> Result<T, CoreError>,
+) -> Result<Value, ToolDispatchError> {
+    let before = required_non_empty_str(args, "before")?;
+    let after = required_non_empty_str(args, "after")?;
+    let page_index = usize_or_default(args, "page_index", 0)?;
+    let result = resolve_path(safe_root, &before).and_then(|before_resolved| {
+        resolve_path(safe_root, &after)
+            .and_then(|after_resolved| f(&before_resolved, &after_resolved, page_index))
+    });
+    core_result_to_mcp(Some(tool_name), result)
+}
+
+fn dispatch_fig_preview_patch<D: DocumentEngine>(
+    engine: &D,
+    safe_root: Option<&SafeRoot>,
+    args: &Map<String, Value>,
+    tool_name: &str,
+) -> Result<Value, ToolDispatchError> {
+    let path = required_non_empty_str(args, "path")?;
+    let ops = parse_patch_ops(args)?;
+    let resolved_in = match resolve_path(safe_root, &path) {
+        Ok(p) => p,
+        Err(err) => return Ok(tool_result_err(err.to_string())),
+    };
+    let result = engine.patch_file(&resolved_in, None, &ops, true);
+    core_result_to_mcp(Some(tool_name), result)
 }
 
 fn dispatch_fig_patch<D: DocumentEngine>(
@@ -507,11 +750,7 @@ fn dispatch_fig_patch<D: DocumentEngine>(
             ));
         }
     };
-    let ops_val = args.get("ops").ok_or_else(|| {
-        ToolDispatchError::InvalidParams("missing array argument `ops`".to_owned())
-    })?;
-    let ops: Vec<PatchOp> = serde_json::from_value(ops_val.clone())
-        .map_err(|err| ToolDispatchError::InvalidParams(format!("invalid `ops` array: {err}")))?;
+    let ops = parse_patch_ops(args)?;
 
     let resolved_in = match resolve_path(safe_root, &path) {
         Ok(p) => p,
@@ -529,25 +768,33 @@ fn dispatch_fig_patch<D: DocumentEngine>(
     core_result_to_mcp(Some(tool_name), result)
 }
 
-fn paginate_matches(
+fn parse_patch_ops(args: &Map<String, Value>) -> Result<Vec<PatchOp>, ToolDispatchError> {
+    let ops_val = args.get("ops").ok_or_else(|| {
+        ToolDispatchError::InvalidParams("missing array argument `ops`".to_owned())
+    })?;
+    serde_json::from_value(ops_val.clone())
+        .map_err(|err| ToolDispatchError::InvalidParams(format!("invalid `ops` array: {err}")))
+}
+
+fn paginate_items<T: Serialize>(
     tool_name: &str,
-    matches: &[op_core::LayerMatch],
+    items: &[T],
     cursor: Option<usize>,
     limit: Option<usize>,
 ) -> Result<Value, ToolDispatchError> {
     if cursor.is_some() || limit.is_some() {
-        let total = matches.len();
+        let total = items.len();
         let start = cursor.unwrap_or(0).min(total);
         let end = limit.map_or(total, |count| start.saturating_add(count).min(total));
         let next_cursor = (end < total).then(|| end.to_string());
         let payload = json!({
-            "items": &matches[start..end],
+            "items": &items[start..end],
             "total": total,
             "nextCursor": next_cursor,
         });
         serialize_tool_success(Some(tool_name), &payload)
     } else {
-        serialize_tool_success(Some(tool_name), &matches)
+        serialize_tool_success(Some(tool_name), &items)
     }
 }
 
@@ -587,6 +834,52 @@ fn path_only_schema(description: &str) -> Value {
             },
         },
         "required": ["path"],
+    })
+}
+
+fn node_lookup_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "path": {
+                "type": "string",
+                "description": "Path to the .fig, .jam, or .deck file",
+            },
+            "page_index": {
+                "type": "integer",
+                "minimum": 0,
+                "default": 0,
+                "description": "Zero-based page index (defaults to 0)",
+            },
+            "node_id": {
+                "type": "string",
+                "description": "Canonical node GUID string (for example, 1:2)",
+            },
+        },
+        "required": ["path", "node_id"],
+    })
+}
+
+fn diff_schema() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "before": {
+                "type": "string",
+                "description": "Path to the baseline .fig file",
+            },
+            "after": {
+                "type": "string",
+                "description": "Path to the updated .fig file",
+            },
+            "page_index": {
+                "type": "integer",
+                "minimum": 0,
+                "default": 0,
+                "description": "Zero-based page index to compare (defaults to 0)",
+            },
+        },
+        "required": ["before", "after"],
     })
 }
 

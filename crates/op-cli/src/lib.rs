@@ -8,10 +8,12 @@ use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
 use op_core::{
-    CoreError, DocumentEngine, FigDocumentEngine, MockDocumentEngine, PatchOp, RgbaColor, SafeRoot,
+    CoreError, DocumentEngine, FigDocumentEngine, MockDocumentEngine, PatchOp,
+    ResolvedVariablesReport, RgbaColor, SafeRoot, VariablesSummary,
 };
 use op_lua::{
-    LuaPluginHost, MockPluginHost, PluginHostApi, SandboxLimits, verify_lockfile, write_lockfile,
+    LuaPluginHost, MockPluginHost, PluginError, PluginHostApi, SandboxLimits, verify_lockfile,
+    write_lockfile,
 };
 
 pub use error::CliError;
@@ -77,6 +79,9 @@ pub enum Command {
         /// Zero-based page index
         #[arg(long, default_value_t = 0)]
         page: usize,
+        /// Show detailed semantic properties (bounds, fills, strokes, text, layout, bindings)
+        #[arg(long)]
+        detail: bool,
     },
     /// Find layers matching a text query
     Find {
@@ -102,6 +107,41 @@ pub enum Command {
     Variables {
         /// Path to the document file
         file: PathBuf,
+        /// Resolve variable values across modes
+        #[arg(long)]
+        resolve: bool,
+        /// Optional mode ID or name used during resolution
+        #[arg(long)]
+        mode: Option<String>,
+        /// Filter variables by collection ID or name
+        #[arg(long)]
+        collection: Option<String>,
+        /// Filter variables by value type (e.g. COLOR, FLOAT, STRING, BOOLEAN)
+        #[arg(long, value_name = "TYPE")]
+        value_type: Option<String>,
+    },
+    /// List component definitions in a document
+    Components {
+        /// Path to the document file
+        file: PathBuf,
+    },
+    /// List variable bindings attached to layers
+    Bindings {
+        /// Path to the document file
+        file: PathBuf,
+        /// Optional zero-based page index filter
+        #[arg(long)]
+        page: Option<usize>,
+    },
+    /// List font families and styles used in a document
+    Fonts {
+        /// Path to the document file
+        file: PathBuf,
+    },
+    /// List spec/annotation nodes in a document
+    Specs {
+        /// Path to the document file
+        file: PathBuf,
     },
     /// Compare a page across two document versions
     Diff {
@@ -112,6 +152,9 @@ pub enum Command {
         /// Zero-based page index
         #[arg(long, default_value_t = 0)]
         page: usize,
+        /// Show property-level node diffs instead of summary entries
+        #[arg(long)]
+        nodes: bool,
     },
     /// Losslessly patch fields inside a .fig document
     Patch {
@@ -144,14 +187,24 @@ pub enum Command {
     },
     /// Run Lua lint rules on a document and optionally generate or write fixes
     Lint {
-        /// Path to the .fig document
-        file: PathBuf,
+        /// Path to the .fig document (required unless --list-rules is passed)
+        #[arg(required_unless_present = "list_rules")]
+        file: Option<PathBuf>,
         /// Optional zero-based page index filter
         #[arg(long)]
         page: Option<usize>,
         /// Maximum allowed layer depth
         #[arg(long)]
         max_depth: Option<usize>,
+        /// Optional lint preset name (e.g. recommended, strict, minimal)
+        #[arg(long)]
+        preset: Option<String>,
+        /// Optional single lint rule ID filter
+        #[arg(long)]
+        rule: Option<String>,
+        /// List available lint rules instead of inspecting a file
+        #[arg(long)]
+        list_rules: bool,
         /// Generate auto-fix rename patches for unnamed and duplicate layers
         #[arg(long)]
         fix: bool,
@@ -161,6 +214,45 @@ pub enum Command {
         /// Optional output path for fixed .fig file
         #[arg(long)]
         output: Option<PathBuf>,
+    },
+    /// Run structural or semantic analysis on a document via the analyze plugin
+    Analyze {
+        /// Path to the document file
+        file: PathBuf,
+        /// Analysis kind (summary, colors, typography, spacing, clusters, overlaps)
+        #[arg(long, default_value = "summary")]
+        kind: String,
+        /// Optional zero-based page index filter
+        #[arg(long)]
+        page: Option<usize>,
+    },
+    /// Extract design tokens from a document via the tokens plugin
+    Tokens {
+        /// Path to the document file
+        file: PathBuf,
+        /// Output token format (dtcg, css, tailwind)
+        #[arg(long, default_value = "dtcg")]
+        format: String,
+        /// Optional mode ID or name
+        #[arg(long)]
+        mode: Option<String>,
+        /// Filter tokens by collection ID or name
+        #[arg(long)]
+        collection: Option<String>,
+        /// Filter tokens by value type (e.g. COLOR, FLOAT, STRING, BOOLEAN)
+        #[arg(long, value_name = "TYPE")]
+        value_type: Option<String>,
+    },
+    /// Export a document page via the export plugin
+    Export {
+        /// Path to the document file
+        file: PathBuf,
+        /// Output export format (markdown, spec, svg, jsx, tailwind-jsx, html, vue, react, component-map)
+        #[arg(long, default_value = "markdown")]
+        format: String,
+        /// Zero-based page index
+        #[arg(long, default_value_t = 0)]
+        page: usize,
     },
     /// Render a .fig page wireframe to PNG (requires `--features render`)
     #[cfg(feature = "render")]
@@ -276,10 +368,16 @@ pub fn execute_with<D: DocumentEngine, P: PluginHostApi>(
             file,
             node_id,
             page,
+            detail,
         } => {
             let path = resolve_under_root(&cli.root, file)?;
-            let node = engine.node(&path, *page, node_id)?;
-            format::render_output(cli.json, &node, format::format_node)
+            if *detail {
+                let node = engine.node_detail(&path, *page, node_id)?;
+                format::render_output(cli.json, &node, format::format_node_detail)
+            } else {
+                let node = engine.node(&path, *page, node_id)?;
+                format::render_output(cli.json, &node, format::format_node)
+            }
         }
         Command::Find { file, query, page } => {
             let path = resolve_under_root(&cli.root, file)?;
@@ -299,21 +397,68 @@ pub fn execute_with<D: DocumentEngine, P: PluginHostApi>(
                 format::format_layer_matches(items)
             })
         }
-        Command::Variables { file } => {
+        Command::Variables {
+            file,
+            resolve,
+            mode,
+            collection,
+            value_type,
+        } => {
             let path = resolve_under_root(&cli.root, file)?;
-            let summary = engine.variables(&path)?;
-            format::render_output(cli.json, &summary, format::format_variables)
+            if *resolve || mode.is_some() {
+                let report = filter_resolved_variables(
+                    engine.resolved_variables(&path, mode.as_deref())?,
+                    collection.as_deref(),
+                    value_type.as_deref(),
+                );
+                format::render_output(cli.json, &report, format::format_resolved_variables)
+            } else {
+                let summary = filter_variables_summary(
+                    engine.variables(&path)?,
+                    collection.as_deref(),
+                    value_type.as_deref(),
+                );
+                format::render_output(cli.json, &summary, format::format_variables)
+            }
+        }
+        Command::Components { file } => {
+            let path = resolve_under_root(&cli.root, file)?;
+            let components = engine.components(&path)?;
+            format::render_output(cli.json, &components, |items| {
+                format::format_components(items)
+            })
+        }
+        Command::Bindings { file, page } => {
+            let path = resolve_under_root(&cli.root, file)?;
+            let bindings = engine.bindings(&path, *page)?;
+            format::render_output(cli.json, &bindings, |items| format::format_bindings(items))
+        }
+        Command::Fonts { file } => {
+            let path = resolve_under_root(&cli.root, file)?;
+            let fonts = engine.fonts(&path)?;
+            format::render_output(cli.json, &fonts, |items| format::format_fonts(items))
+        }
+        Command::Specs { file } => {
+            let path = resolve_under_root(&cli.root, file)?;
+            let specs = engine.specs(&path)?;
+            format::render_output(cli.json, &specs, |items| format::format_specs(items))
         }
         Command::Diff {
             before,
             after,
             page,
+            nodes,
         } => {
             let safe_root = SafeRoot::new(&cli.root)?;
             let before_path = safe_root.resolve(before)?;
             let after_path = safe_root.resolve(after)?;
-            let report = engine.diff_files(&before_path, &after_path, *page)?;
-            format::render_output(cli.json, &report, format::format_diff)
+            if *nodes {
+                let report = engine.diff_nodes(&before_path, &after_path, *page)?;
+                format::render_output(cli.json, &report, format::format_node_diff)
+            } else {
+                let report = engine.diff_files(&before_path, &after_path, *page)?;
+                format::render_output(cli.json, &report, format::format_diff)
+            }
         }
         Command::Patch {
             file,
@@ -347,48 +492,43 @@ pub fn execute_with<D: DocumentEngine, P: PluginHostApi>(
             file,
             page,
             max_depth,
+            preset,
+            rule,
+            list_rules,
             fix,
             write,
             output,
-        } => {
-            let safe_root = SafeRoot::new(&cli.root)?;
-            let input_path = safe_root.resolve(file)?;
-            let output_path = output
-                .as_ref()
-                .map(|out| safe_root.resolve(out))
-                .transpose()?;
-            let rel_for_lua = input_path
-                .strip_prefix(safe_root.root())
-                .unwrap_or(&input_path)
-                .to_string_lossy()
-                .replace('\\', "/");
-
-            let mut lint_input = serde_json::Map::new();
-            lint_input.insert("file".to_owned(), serde_json::Value::String(rel_for_lua));
-            if let Some(p) = page {
-                lint_input.insert("page".to_owned(), serde_json::json!(*p));
-            }
-            if let Some(d) = max_depth {
-                lint_input.insert("max_depth".to_owned(), serde_json::json!(*d));
-            }
-            let raw =
-                plugins.run_command("lint", "check", serde_json::Value::Object(lint_input))?;
-            let mut report: format::LintCommandReport = serde_json::from_value(raw)?;
-
-            if *fix {
-                let fix_ops = build_lint_fix_ops(engine, &input_path, &report.issues)?;
-                if !fix_ops.is_empty() {
-                    let patch_report = engine.patch_file(
-                        &input_path,
-                        output_path.as_deref(),
-                        &fix_ops,
-                        !*write,
-                    )?;
-                    report.patch = Some(patch_report);
-                }
-            }
-            format::render_output(cli.json, &report, format::format_lint)
-        }
+        } => execute_lint(
+            cli,
+            engine,
+            plugins,
+            file.as_deref(),
+            *page,
+            *max_depth,
+            preset.as_deref(),
+            rule.as_deref(),
+            *list_rules,
+            *fix,
+            *write,
+            output.as_deref(),
+        ),
+        Command::Analyze { file, kind, page } => execute_analyze(cli, plugins, file, kind, *page),
+        Command::Tokens {
+            file,
+            format,
+            mode,
+            collection,
+            value_type,
+        } => execute_tokens(
+            cli,
+            plugins,
+            file,
+            format,
+            mode.as_deref(),
+            collection.as_deref(),
+            value_type.as_deref(),
+        ),
+        Command::Export { file, format, page } => execute_export(cli, plugins, file, format, *page),
         #[cfg(feature = "render")]
         Command::Preview {
             file,
@@ -399,11 +539,7 @@ pub fn execute_with<D: DocumentEngine, P: PluginHostApi>(
             let safe_root = SafeRoot::new(&cli.root)?;
             let input_path = safe_root.resolve(file)?;
             let output_path = safe_root.resolve(output)?;
-            let rel_for_lua = input_path
-                .strip_prefix(safe_root.root())
-                .unwrap_or(&input_path)
-                .to_string_lossy()
-                .replace('\\', "/");
+            let rel_for_lua = rel_path_for_lua(&safe_root, &input_path);
 
             let svg = if plugins
                 .list_plugins()
@@ -592,6 +728,253 @@ pub fn run_mcp_stdio<D: DocumentEngine, P: PluginHostApi>(
 fn resolve_under_root(root: &Path, candidate: &Path) -> Result<PathBuf, CliError> {
     let safe_root = SafeRoot::new(root)?;
     Ok(safe_root.resolve(candidate)?)
+}
+
+fn rel_path_for_lua(safe_root: &SafeRoot, resolved: &Path) -> String {
+    resolved
+        .strip_prefix(safe_root.root())
+        .unwrap_or(resolved)
+        .to_string_lossy()
+        .replace('\\', "/")
+}
+
+fn matches_value_type(actual: &str, filter: &str) -> bool {
+    if actual.eq_ignore_ascii_case(filter) {
+        return true;
+    }
+    let is_numeric = |s: &str| s.eq_ignore_ascii_case("FLOAT") || s.eq_ignore_ascii_case("NUMBER");
+    is_numeric(actual) && is_numeric(filter)
+}
+
+fn filter_variables_summary(
+    mut summary: VariablesSummary,
+    collection: Option<&str>,
+    value_type: Option<&str>,
+) -> VariablesSummary {
+    if let Some(col_filter) = collection {
+        let matched_ids: BTreeSet<String> = summary
+            .collections
+            .iter()
+            .filter(|c| {
+                c.id.eq_ignore_ascii_case(col_filter) || c.name.eq_ignore_ascii_case(col_filter)
+            })
+            .map(|c| c.id.clone())
+            .collect();
+        summary.collections.retain(|c| matched_ids.contains(&c.id));
+        summary.variables.retain(|v| {
+            v.collection_id.eq_ignore_ascii_case(col_filter)
+                || matched_ids.contains(&v.collection_id)
+        });
+    }
+    if let Some(vt_filter) = value_type {
+        summary
+            .variables
+            .retain(|v| matches_value_type(&v.value_type, vt_filter));
+    }
+    summary
+}
+
+fn filter_resolved_variables(
+    mut report: ResolvedVariablesReport,
+    collection: Option<&str>,
+    value_type: Option<&str>,
+) -> ResolvedVariablesReport {
+    if let Some(col_filter) = collection {
+        let matched_ids: BTreeSet<String> = report
+            .collections
+            .iter()
+            .filter(|c| {
+                c.id.eq_ignore_ascii_case(col_filter) || c.name.eq_ignore_ascii_case(col_filter)
+            })
+            .map(|c| c.id.clone())
+            .collect();
+        report.collections.retain(|c| matched_ids.contains(&c.id));
+        report.variables.retain(|v| {
+            v.collection_id.eq_ignore_ascii_case(col_filter)
+                || matched_ids.contains(&v.collection_id)
+        });
+    }
+    if let Some(vt_filter) = value_type {
+        report
+            .variables
+            .retain(|v| matches_value_type(&v.value_type, vt_filter));
+    }
+    report
+}
+
+#[allow(clippy::too_many_arguments)]
+fn execute_lint<D: DocumentEngine, P: PluginHostApi>(
+    cli: &Cli,
+    engine: &D,
+    plugins: &P,
+    file: Option<&Path>,
+    page: Option<usize>,
+    max_depth: Option<usize>,
+    preset: Option<&str>,
+    rule: Option<&str>,
+    list_rules: bool,
+    fix: bool,
+    write: bool,
+    output: Option<&Path>,
+) -> Result<String, CliError> {
+    let safe_root = SafeRoot::new(&cli.root)?;
+    let mut lint_input = serde_json::Map::new();
+    if let Some(p) = preset {
+        lint_input.insert("preset".to_owned(), serde_json::json!(p));
+    }
+    if let Some(r) = rule {
+        lint_input.insert("rule".to_owned(), serde_json::json!(r));
+    }
+
+    if list_rules {
+        if fix || write {
+            return Err(CliError::InvalidArgument(
+                "--fix and --write cannot be used with --list-rules".to_owned(),
+            ));
+        }
+        if let Some(f) = file {
+            let input_path = safe_root.resolve(f)?;
+            lint_input.insert(
+                "file".to_owned(),
+                serde_json::Value::String(rel_path_for_lua(&safe_root, &input_path)),
+            );
+        }
+        lint_input.insert("list_rules".to_owned(), serde_json::Value::Bool(true));
+        let raw = plugins.run_command("lint", "check", serde_json::Value::Object(lint_input))?;
+        return if cli.json {
+            format::format_json_value(&raw)
+        } else {
+            format::format_lint_rules(&raw)
+        };
+    }
+
+    let Some(file) = file else {
+        return Err(CliError::InvalidArgument(
+            "missing required file argument (pass --list-rules to list available rules)".to_owned(),
+        ));
+    };
+    let input_path = safe_root.resolve(file)?;
+    let output_path = output.map(|out| safe_root.resolve(out)).transpose()?;
+    lint_input.insert(
+        "file".to_owned(),
+        serde_json::Value::String(rel_path_for_lua(&safe_root, &input_path)),
+    );
+    if let Some(p) = page {
+        lint_input.insert("page".to_owned(), serde_json::json!(p));
+    }
+    if let Some(d) = max_depth {
+        lint_input.insert("max_depth".to_owned(), serde_json::json!(d));
+    }
+
+    let raw = plugins.run_command("lint", "check", serde_json::Value::Object(lint_input))?;
+    let mut report: format::LintCommandReport = serde_json::from_value(raw)?;
+
+    if fix {
+        let fix_ops = build_lint_fix_ops(engine, &input_path, &report.issues)?;
+        if !fix_ops.is_empty() {
+            let patch_report =
+                engine.patch_file(&input_path, output_path.as_deref(), &fix_ops, !write)?;
+            report.patch = Some(patch_report);
+        }
+    }
+    format::render_output(cli.json, &report, format::format_lint)
+}
+
+fn execute_analyze<P: PluginHostApi>(
+    cli: &Cli,
+    plugins: &P,
+    file: &Path,
+    kind: &str,
+    page: Option<usize>,
+) -> Result<String, CliError> {
+    let safe_root = SafeRoot::new(&cli.root)?;
+    let input_path = safe_root.resolve(file)?;
+    let mut payload = serde_json::Map::new();
+    payload.insert(
+        "file".to_owned(),
+        serde_json::Value::String(rel_path_for_lua(&safe_root, &input_path)),
+    );
+    if let Some(p) = page {
+        payload.insert("page".to_owned(), serde_json::json!(p));
+    }
+
+    let raw = match plugins.run_command("analyze", kind, serde_json::Value::Object(payload.clone()))
+    {
+        Ok(value) => value,
+        Err(PluginError::CommandNotFound { .. })
+            if matches!(
+                kind,
+                "colors" | "typography" | "spacing" | "clusters" | "overlaps"
+            ) =>
+        {
+            payload.insert("kind".to_owned(), serde_json::json!(kind));
+            plugins.run_command("analyze", "summary", serde_json::Value::Object(payload))?
+        }
+        Err(err) => return Err(CliError::Plugin(err)),
+    };
+
+    if cli.json {
+        format::format_json_value(&raw)
+    } else {
+        format::format_analyze(kind, &raw)
+    }
+}
+
+fn execute_tokens<P: PluginHostApi>(
+    cli: &Cli,
+    plugins: &P,
+    file: &Path,
+    format_name: &str,
+    mode: Option<&str>,
+    collection: Option<&str>,
+    value_type: Option<&str>,
+) -> Result<String, CliError> {
+    let safe_root = SafeRoot::new(&cli.root)?;
+    let input_path = safe_root.resolve(file)?;
+    let mut payload = serde_json::Map::new();
+    payload.insert(
+        "file".to_owned(),
+        serde_json::Value::String(rel_path_for_lua(&safe_root, &input_path)),
+    );
+    payload.insert("format".to_owned(), serde_json::json!(format_name));
+    if let Some(m) = mode {
+        payload.insert("mode".to_owned(), serde_json::json!(m));
+    }
+    if let Some(c) = collection {
+        payload.insert("collection".to_owned(), serde_json::json!(c));
+    }
+    if let Some(vt) = value_type {
+        payload.insert("value_type".to_owned(), serde_json::json!(vt));
+    }
+
+    let raw = plugins.run_command("tokens", "extract", serde_json::Value::Object(payload))?;
+    if cli.json {
+        format::format_json_value(&raw)
+    } else {
+        format::format_plugin_output(&raw)
+    }
+}
+
+fn execute_export<P: PluginHostApi>(
+    cli: &Cli,
+    plugins: &P,
+    file: &Path,
+    format_name: &str,
+    page: usize,
+) -> Result<String, CliError> {
+    let safe_root = SafeRoot::new(&cli.root)?;
+    let input_path = safe_root.resolve(file)?;
+    let payload = serde_json::json!({
+        "file": rel_path_for_lua(&safe_root, &input_path),
+        "format": format_name,
+        "page": page,
+    });
+    let raw = plugins.run_command("export", "outline", payload)?;
+    if cli.json {
+        format::format_json_value(&raw)
+    } else {
+        format::format_plugin_output(&raw)
+    }
 }
 
 fn split_kv_arg(raw: &str, flag: &str) -> Result<(String, String), CliError> {
@@ -881,7 +1264,7 @@ mod tests {
         ));
         assert!(matches!(
             parse(&["openpencil", "diff", "a.fig", "b.fig", "--page", "4"]).command,
-            Command::Diff { ref before, ref after, page: 4 }
+            Command::Diff { ref before, ref after, page: 4, nodes: false }
                 if before == Path::new("a.fig") && after == Path::new("b.fig")
         ));
         assert!(matches!(
@@ -1336,5 +1719,815 @@ mod tests {
             eval_unimpl,
             CliError::Plugin(PluginError::NotImplemented(_))
         ));
+    }
+
+    struct StubSemanticPluginHost;
+
+    impl PluginHostApi for StubSemanticPluginHost {
+        fn list_plugins(&self) -> Vec<PluginMeta> {
+            Vec::new()
+        }
+
+        fn list_mcp_tools(&self) -> Vec<PluginToolSpec> {
+            Vec::new()
+        }
+
+        fn run_command(
+            &self,
+            plugin: &str,
+            command: &str,
+            input: serde_json::Value,
+        ) -> Result<serde_json::Value, PluginError> {
+            match (plugin, command) {
+                ("lint", "check") => {
+                    if input.get("list_rules").and_then(serde_json::Value::as_bool) == Some(true) {
+                        return Ok(json!({
+                            "preset": input.get("preset").cloned().unwrap_or_else(|| json!("recommended")),
+                            "rules": [
+                                {
+                                    "id": "unnamed-layer",
+                                    "severity": "warning",
+                                    "description": "Layer has an empty or whitespace-only name"
+                                },
+                                {
+                                    "id": "zero-opacity-visible",
+                                    "severity": "info",
+                                    "description": "Visible layer has zero opacity"
+                                }
+                            ]
+                        }));
+                    }
+                    Ok(json!({
+                        "file": input.get("file").and_then(serde_json::Value::as_str).unwrap_or("demo.fig"),
+                        "max_depth": input.get("max_depth").and_then(serde_json::Value::as_u64).unwrap_or(8),
+                        "pages_checked": 1,
+                        "issue_count": 1,
+                        "issues": [
+                            {
+                                "rule": input.get("rule").and_then(serde_json::Value::as_str).unwrap_or("unnamed-layer"),
+                                "severity": "warning",
+                                "page_index": 0,
+                                "page_name": "Page 1",
+                                "node_id": "1:2",
+                                "node_name": "",
+                                "message": "Layer has an empty name",
+                                "preset": input.get("preset")
+                            }
+                        ],
+                        "forwarded_preset": input.get("preset"),
+                        "forwarded_rule": input.get("rule"),
+                    }))
+                }
+                ("analyze", "summary") => Ok(json!({
+                    "file": input.get("file"),
+                    "page": input.get("page"),
+                    "requested_kind": input.get("kind"),
+                    "node_count": 4,
+                    "max_depth": 2,
+                    "kind_counts": { "CANVAS": 1, "FRAME": 2, "TEXT": 1 }
+                })),
+                ("analyze", "colors") => Ok(json!({
+                    "file": input.get("file"),
+                    "kind": "colors",
+                    "palette": [{ "hex": "#FFFFFF", "count": 2 }]
+                })),
+                ("analyze", other) => Err(PluginError::CommandNotFound {
+                    plugin: "analyze".to_owned(),
+                    command: other.to_owned(),
+                }),
+                ("tokens", "extract") => {
+                    let format = input
+                        .get("format")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("dtcg");
+                    let output = if format == "css" {
+                        json!(":root {\n  --tokens-surface-primary: #ffffff;\n}")
+                    } else {
+                        json!({
+                            "tokens": {
+                                "surface": {
+                                    "primary": { "$type": "color", "$value": "#ffffff" }
+                                }
+                            }
+                        })
+                    };
+                    Ok(json!({
+                        "file": input.get("file"),
+                        "format": format,
+                        "mode": input.get("mode"),
+                        "collection": input.get("collection"),
+                        "value_type": input.get("value_type"),
+                        "output": output
+                    }))
+                }
+                ("export", "outline") => {
+                    let format = input
+                        .get("format")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("markdown");
+                    let output = match format {
+                        "svg" => json!("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"),
+                        _ => json!("# Page 1\n- [FRAME] **Card**"),
+                    };
+                    Ok(json!({
+                        "file": input.get("file"),
+                        "format": format,
+                        "page_index": input.get("page").unwrap_or(&json!(0)),
+                        "output": output
+                    }))
+                }
+                _ => Err(PluginError::PluginNotFound(plugin.to_owned())),
+            }
+        }
+
+        fn call_mcp_tool(
+            &self,
+            full_name: &str,
+            _args: serde_json::Value,
+        ) -> Result<serde_json::Value, PluginError> {
+            Err(PluginError::ToolNotFound(full_name.to_owned()))
+        }
+
+        fn eval_script(
+            &self,
+            _code: &str,
+            _input: serde_json::Value,
+        ) -> Result<serde_json::Value, PluginError> {
+            Err(PluginError::NotImplemented("not used"))
+        }
+    }
+
+    struct RichDiffAndSpecsEngine;
+
+    impl DocumentEngine for RichDiffAndSpecsEngine {
+        fn info(&self, path: &Path) -> Result<op_core::DocumentInfo, CoreError> {
+            MockDocumentEngine.info(path)
+        }
+        fn pages(&self, path: &Path) -> Result<Vec<op_core::PageSummary>, CoreError> {
+            MockDocumentEngine.pages(path)
+        }
+        fn tree(
+            &self,
+            path: &Path,
+            page_index: usize,
+            max_depth: Option<usize>,
+        ) -> Result<op_core::PageTree, CoreError> {
+            MockDocumentEngine.tree(path, page_index, max_depth)
+        }
+        fn node(
+            &self,
+            path: &Path,
+            page_index: usize,
+            node_id: &str,
+        ) -> Result<op_core::NodeSummary, CoreError> {
+            MockDocumentEngine.node(path, page_index, node_id)
+        }
+        fn find(
+            &self,
+            path: &Path,
+            query: &str,
+            page_index: Option<usize>,
+        ) -> Result<Vec<op_core::LayerMatch>, CoreError> {
+            MockDocumentEngine.find(path, query, page_index)
+        }
+        fn query(
+            &self,
+            path: &Path,
+            selector: &str,
+            page_index: Option<usize>,
+        ) -> Result<Vec<op_core::LayerMatch>, CoreError> {
+            MockDocumentEngine.query(path, selector, page_index)
+        }
+        fn variables(&self, path: &Path) -> Result<VariablesSummary, CoreError> {
+            MockDocumentEngine.variables(path)
+        }
+        fn diff_files(
+            &self,
+            before: &Path,
+            after: &Path,
+            page_index: usize,
+        ) -> Result<op_core::DiffReport, CoreError> {
+            MockDocumentEngine.diff_files(before, after, page_index)
+        }
+        fn specs(&self, _path: &Path) -> Result<Vec<op_core::SpecSummary>, CoreError> {
+            Ok(vec![op_core::SpecSummary {
+                page_index: 0,
+                node_id: "2:1".to_owned(),
+                name: "Button Spec".to_owned(),
+                kind: "SPEC_BLOCK".to_owned(),
+                status: Some("ready".to_owned()),
+                text_preview: Some("Primary CTA dimensions".to_owned()),
+            }])
+        }
+        fn diff_nodes(
+            &self,
+            before: &Path,
+            after: &Path,
+            page_index: usize,
+        ) -> Result<op_core::NodeDiffReport, CoreError> {
+            Ok(op_core::NodeDiffReport {
+                before: before.display().to_string(),
+                after: after.display().to_string(),
+                page_index,
+                added: vec![op_core::NodeSummary {
+                    id: "1:9".to_owned(),
+                    name: "Badge".to_owned(),
+                    kind: "FRAME".to_owned(),
+                    depth: 1,
+                    child_count: 0,
+                }],
+                removed: vec![op_core::NodeSummary {
+                    id: "1:3".to_owned(),
+                    name: "OldLabel".to_owned(),
+                    kind: "TEXT".to_owned(),
+                    depth: 2,
+                    child_count: 0,
+                }],
+                changed: vec![op_core::NodePropertyDiff {
+                    node_id: "1:2".to_owned(),
+                    node_name: "Card".to_owned(),
+                    field: "opacity".to_owned(),
+                    before: json!(1.0),
+                    after: json!(0.5),
+                }],
+            })
+        }
+    }
+
+    #[test]
+    fn parses_new_semantic_commands_and_flags() {
+        assert!(matches!(
+            parse(&["openpencil", "node", "demo.fig", "1:2", "--page", "1", "--detail"]).command,
+            Command::Node { ref node_id, page: 1, detail: true, .. } if node_id == "1:2"
+        ));
+        assert!(matches!(
+            parse(&[
+                "openpencil",
+                "variables",
+                "demo.fig",
+                "--resolve",
+                "--mode",
+                "dark",
+                "--collection",
+                "Tokens",
+                "--value-type",
+                "COLOR",
+            ])
+            .command,
+            Command::Variables {
+                resolve: true,
+                mode: Some(ref mode),
+                collection: Some(ref collection),
+                value_type: Some(ref value_type),
+                ..
+            } if mode == "dark" && collection == "Tokens" && value_type == "COLOR"
+        ));
+        assert!(matches!(
+            parse(&["openpencil", "components", "demo.fig"]).command,
+            Command::Components { ref file } if file == Path::new("demo.fig")
+        ));
+        assert!(matches!(
+            parse(&["openpencil", "bindings", "demo.fig", "--page", "2"]).command,
+            Command::Bindings { ref file, page: Some(2) } if file == Path::new("demo.fig")
+        ));
+        assert!(matches!(
+            parse(&["openpencil", "fonts", "demo.fig"]).command,
+            Command::Fonts { ref file } if file == Path::new("demo.fig")
+        ));
+        assert!(matches!(
+            parse(&["openpencil", "specs", "demo.fig"]).command,
+            Command::Specs { ref file } if file == Path::new("demo.fig")
+        ));
+        assert!(matches!(
+            parse(&[
+                "openpencil",
+                "diff",
+                "a.fig",
+                "b.fig",
+                "--page",
+                "1",
+                "--nodes"
+            ])
+            .command,
+            Command::Diff {
+                page: 1,
+                nodes: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            parse(&[
+                "openpencil",
+                "lint",
+                "demo.fig",
+                "--preset",
+                "strict",
+                "--rule",
+                "unnamed-layer",
+            ])
+            .command,
+            Command::Lint {
+                file: Some(ref f),
+                preset: Some(ref p),
+                rule: Some(ref r),
+                list_rules: false,
+                ..
+            } if f == Path::new("demo.fig") && p == "strict" && r == "unnamed-layer"
+        ));
+        assert!(matches!(
+            parse(&["openpencil", "lint", "--list-rules"]).command,
+            Command::Lint {
+                file: None,
+                list_rules: true,
+                ..
+            }
+        ));
+        assert!(Cli::try_parse_from(["openpencil", "lint"]).is_err());
+        assert!(matches!(
+            parse(&["openpencil", "analyze", "demo.fig", "--kind", "colors", "--page", "0"]).command,
+            Command::Analyze { ref kind, page: Some(0), .. } if kind == "colors"
+        ));
+        assert!(matches!(
+            parse(&[
+                "openpencil",
+                "tokens",
+                "demo.fig",
+                "--format",
+                "css",
+                "--mode",
+                "dark",
+                "--collection",
+                "Tokens",
+                "--value-type",
+                "COLOR",
+            ])
+            .command,
+            Command::Tokens {
+                ref format,
+                mode: Some(ref mode),
+                collection: Some(ref collection),
+                value_type: Some(ref value_type),
+                ..
+            } if format == "css" && mode == "dark" && collection == "Tokens" && value_type == "COLOR"
+        ));
+        assert!(matches!(
+            parse(&["openpencil", "export", "demo.fig", "--format", "jsx", "--page", "3"]).command,
+            Command::Export { ref format, page: 3, .. } if format == "jsx"
+        ));
+    }
+
+    #[test]
+    fn node_detail_human_and_json() {
+        let human = execute_with(
+            &parse(&["openpencil", "node", "demo.fig", "1:2", "--detail"]),
+            &MockDocumentEngine,
+            &MockPluginHost,
+        )
+        .unwrap();
+        assert!(human.contains("1:2 [FRAME] Card"));
+        assert!(human.contains("Bounds: x=0 y=0 w=320 h=200"));
+        assert!(human.contains("Corner radius: 8"));
+        assert!(human.contains("#FFFFFF"));
+        assert!(human.contains("Text: \"Hello\""));
+        assert!(human.contains("Layout: VERTICAL"));
+        assert!(human.contains("Bound variables: var:1"));
+
+        let raw_json = execute_with(
+            &parse(&[
+                "openpencil",
+                "--json",
+                "node",
+                "demo.fig",
+                "1:2",
+                "--detail",
+            ]),
+            &MockDocumentEngine,
+            &MockPluginHost,
+        )
+        .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&raw_json).unwrap();
+        assert_eq!(parsed["id"], "1:2");
+        assert_eq!(parsed["bounds"]["width"], 320.0);
+        assert_eq!(parsed["bound_variables"][0], "var:1");
+    }
+
+    #[test]
+    fn variables_resolve_and_filters_human_and_json() {
+        let human = execute_with(
+            &parse(&[
+                "openpencil",
+                "variables",
+                "demo.fig",
+                "--resolve",
+                "--mode",
+                "dark",
+                "--collection",
+                "Tokens",
+                "--value-type",
+                "COLOR",
+            ]),
+            &MockDocumentEngine,
+            &MockPluginHost,
+        )
+        .unwrap();
+        assert!(human.contains("Mode: dark"));
+        assert!(human.contains("col:1 Tokens"));
+        assert!(human.contains("var:1 surface/primary [COLOR]"));
+        assert!(human.contains("#FFFFFF"));
+
+        let raw_json = execute_with(
+            &parse(&[
+                "openpencil",
+                "--json",
+                "variables",
+                "demo.fig",
+                "--mode",
+                "dark",
+            ]),
+            &MockDocumentEngine,
+            &MockPluginHost,
+        )
+        .unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&raw_json).unwrap();
+        assert_eq!(parsed["mode"], "dark");
+        assert_eq!(parsed["variables"][0]["mode_id"], "dark");
+        assert_eq!(parsed["variables"][0]["resolved"]["type"], "color");
+
+        let filtered_empty = execute_with(
+            &parse(&[
+                "openpencil",
+                "variables",
+                "demo.fig",
+                "--resolve",
+                "--value-type",
+                "FLOAT",
+            ]),
+            &MockDocumentEngine,
+            &MockPluginHost,
+        )
+        .unwrap();
+        assert!(filtered_empty.contains("Variables (0):\n  (none)"));
+
+        let summary_filtered = execute_with(
+            &parse(&[
+                "openpencil",
+                "--json",
+                "variables",
+                "demo.fig",
+                "--collection",
+                "missing",
+            ]),
+            &MockDocumentEngine,
+            &MockPluginHost,
+        )
+        .unwrap();
+        let parsed_empty: serde_json::Value = serde_json::from_str(&summary_filtered).unwrap();
+        assert_eq!(parsed_empty["collections"].as_array().unwrap().len(), 0);
+        assert_eq!(parsed_empty["variables"].as_array().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn components_bindings_fonts_and_specs_human_and_json() {
+        let comp_human = execute_with(
+            &parse(&["openpencil", "components", "demo.fig"]),
+            &MockDocumentEngine,
+            &MockPluginHost,
+        )
+        .unwrap();
+        assert_eq!(comp_human, "[page 0] 1:2 [FRAME] Card (variants: 0)");
+        let comp_json: serde_json::Value = serde_json::from_str(
+            &execute_with(
+                &parse(&["openpencil", "--json", "components", "demo.fig"]),
+                &MockDocumentEngine,
+                &MockPluginHost,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(comp_json[0]["id"], "1:2");
+
+        let bind_human = execute_with(
+            &parse(&["openpencil", "bindings", "demo.fig", "--page", "0"]),
+            &MockDocumentEngine,
+            &MockPluginHost,
+        )
+        .unwrap();
+        assert_eq!(
+            bind_human,
+            "[page 0] 1:2 (Card) fills[0].color -> var:1 (surface/primary) = #FFFFFF"
+        );
+        let bind_json: serde_json::Value = serde_json::from_str(
+            &execute_with(
+                &parse(&["openpencil", "--json", "bindings", "demo.fig"]),
+                &MockDocumentEngine,
+                &MockPluginHost,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(bind_json[0]["variable_id"], "var:1");
+
+        let fonts_human = execute_with(
+            &parse(&["openpencil", "fonts", "demo.fig"]),
+            &MockDocumentEngine,
+            &MockPluginHost,
+        )
+        .unwrap();
+        assert_eq!(fonts_human, "Inter Regular (1 usage(s))");
+        let fonts_json: serde_json::Value = serde_json::from_str(
+            &execute_with(
+                &parse(&["openpencil", "--json", "fonts", "demo.fig"]),
+                &MockDocumentEngine,
+                &MockPluginHost,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(fonts_json[0]["family"], "Inter");
+
+        let empty_specs = execute_with(
+            &parse(&["openpencil", "specs", "demo.fig"]),
+            &MockDocumentEngine,
+            &MockPluginHost,
+        )
+        .unwrap();
+        assert_eq!(empty_specs, "(no specs)");
+
+        let specs_human = execute_with(
+            &parse(&["openpencil", "specs", "demo.fig"]),
+            &RichDiffAndSpecsEngine,
+            &MockPluginHost,
+        )
+        .unwrap();
+        assert_eq!(
+            specs_human,
+            "[page 0] 2:1 [SPEC_BLOCK] Button Spec status=ready - Primary CTA dimensions"
+        );
+        let specs_json: serde_json::Value = serde_json::from_str(
+            &execute_with(
+                &parse(&["openpencil", "--json", "specs", "demo.fig"]),
+                &RichDiffAndSpecsEngine,
+                &MockPluginHost,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(specs_json[0]["node_id"], "2:1");
+    }
+
+    #[test]
+    fn diff_nodes_human_and_json() {
+        let empty_human = execute_with(
+            &parse(&["openpencil", "diff", "a.fig", "b.fig", "--nodes"]),
+            &MockDocumentEngine,
+            &MockPluginHost,
+        )
+        .unwrap();
+        assert!(empty_human.contains("(no node changes)"));
+
+        let rich_human = execute_with(
+            &parse(&[
+                "openpencil",
+                "diff",
+                "a.fig",
+                "b.fig",
+                "--page",
+                "0",
+                "--nodes",
+            ]),
+            &RichDiffAndSpecsEngine,
+            &MockPluginHost,
+        )
+        .unwrap();
+        assert!(rich_human.contains("added: 1, removed: 1, changed: 1"));
+        assert!(rich_human.contains("+ 1:9 [FRAME] Badge"));
+        assert!(rich_human.contains("- 1:3 [TEXT] OldLabel"));
+        assert!(rich_human.contains("~ 1:2 (Card) opacity: 1.0 -> 0.5"));
+
+        let rich_json: serde_json::Value = serde_json::from_str(
+            &execute_with(
+                &parse(&["openpencil", "--json", "diff", "a.fig", "b.fig", "--nodes"]),
+                &RichDiffAndSpecsEngine,
+                &MockPluginHost,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(rich_json["added"][0]["id"], "1:9");
+        assert_eq!(rich_json["removed"][0]["id"], "1:3");
+        assert_eq!(rich_json["changed"][0]["field"], "opacity");
+    }
+
+    #[test]
+    fn lint_preset_rule_and_list_rules_human_and_json() {
+        let rules_human = execute_with(
+            &parse(&["openpencil", "lint", "--list-rules", "--preset", "strict"]),
+            &MockDocumentEngine,
+            &StubSemanticPluginHost,
+        )
+        .unwrap();
+        assert!(rules_human.contains("Lint rules (2):"));
+        assert!(rules_human.contains("unnamed-layer [warning]"));
+        assert!(rules_human.contains("zero-opacity-visible [info]"));
+
+        let rules_json: serde_json::Value = serde_json::from_str(
+            &execute_with(
+                &parse(&[
+                    "openpencil",
+                    "--json",
+                    "lint",
+                    "--list-rules",
+                    "--preset",
+                    "strict",
+                ]),
+                &MockDocumentEngine,
+                &StubSemanticPluginHost,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(rules_json["preset"], "strict");
+        assert_eq!(rules_json["rules"].as_array().unwrap().len(), 2);
+
+        let lint_human = execute_with(
+            &parse(&[
+                "openpencil",
+                "lint",
+                "demo.fig",
+                "--preset",
+                "recommended",
+                "--rule",
+                "unnamed-layer",
+            ]),
+            &MockDocumentEngine,
+            &StubSemanticPluginHost,
+        )
+        .unwrap();
+        assert!(lint_human.contains("Lint demo.fig (1 page(s), 1 issue(s), max_depth=8)"));
+        assert!(lint_human.contains("[warning] unnamed-layer"));
+
+        let list_fix_err = execute_with(
+            &parse(&["openpencil", "lint", "demo.fig", "--list-rules", "--fix"]),
+            &MockDocumentEngine,
+            &StubSemanticPluginHost,
+        )
+        .unwrap_err();
+        assert!(matches!(list_fix_err, CliError::InvalidArgument(_)));
+    }
+
+    #[test]
+    fn analyze_tokens_and_export_aliases_human_and_json() {
+        let analyze_summary = execute_with(
+            &parse(&["openpencil", "analyze", "demo.fig", "--page", "0"]),
+            &MockDocumentEngine,
+            &StubSemanticPluginHost,
+        )
+        .unwrap();
+        assert!(analyze_summary.contains("Analyze (summary) demo.fig: 4 node(s), max_depth=2"));
+
+        let analyze_colors: serde_json::Value = serde_json::from_str(
+            &execute_with(
+                &parse(&[
+                    "openpencil",
+                    "--json",
+                    "analyze",
+                    "demo.fig",
+                    "--kind",
+                    "colors",
+                ]),
+                &MockDocumentEngine,
+                &StubSemanticPluginHost,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(analyze_colors["kind"], "colors");
+        assert_eq!(analyze_colors["palette"][0]["hex"], "#FFFFFF");
+
+        let analyze_fallback: serde_json::Value = serde_json::from_str(
+            &execute_with(
+                &parse(&[
+                    "openpencil",
+                    "--json",
+                    "analyze",
+                    "demo.fig",
+                    "--kind",
+                    "overlaps",
+                ]),
+                &MockDocumentEngine,
+                &StubSemanticPluginHost,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(analyze_fallback["requested_kind"], "overlaps");
+        assert_eq!(analyze_fallback["node_count"], 4);
+
+        let analyze_unknown = execute_with(
+            &parse(&["openpencil", "analyze", "demo.fig", "--kind", "bogus"]),
+            &MockDocumentEngine,
+            &StubSemanticPluginHost,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            analyze_unknown,
+            CliError::Plugin(PluginError::CommandNotFound { .. })
+        ));
+
+        let tokens_css = execute_with(
+            &parse(&[
+                "openpencil",
+                "tokens",
+                "demo.fig",
+                "--format",
+                "css",
+                "--mode",
+                "dark",
+                "--collection",
+                "Tokens",
+                "--value-type",
+                "COLOR",
+            ]),
+            &MockDocumentEngine,
+            &StubSemanticPluginHost,
+        )
+        .unwrap();
+        assert!(tokens_css.contains(":root {"));
+        assert!(tokens_css.contains("--tokens-surface-primary"));
+
+        let tokens_json: serde_json::Value = serde_json::from_str(
+            &execute_with(
+                &parse(&[
+                    "openpencil",
+                    "--json",
+                    "tokens",
+                    "demo.fig",
+                    "--mode",
+                    "dark",
+                ]),
+                &MockDocumentEngine,
+                &StubSemanticPluginHost,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(tokens_json["format"], "dtcg");
+        assert_eq!(tokens_json["mode"], "dark");
+
+        let export_md = execute_with(
+            &parse(&["openpencil", "export", "demo.fig"]),
+            &MockDocumentEngine,
+            &StubSemanticPluginHost,
+        )
+        .unwrap();
+        assert_eq!(export_md, "# Page 1\n- [FRAME] **Card**");
+
+        let export_svg_json: serde_json::Value = serde_json::from_str(
+            &execute_with(
+                &parse(&[
+                    "openpencil",
+                    "--json",
+                    "export",
+                    "demo.fig",
+                    "--format",
+                    "svg",
+                    "--page",
+                    "1",
+                ]),
+                &MockDocumentEngine,
+                &StubSemanticPluginHost,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(export_svg_json["format"], "svg");
+        assert_eq!(export_svg_json["page_index"], 1);
+    }
+
+    #[test]
+    fn new_commands_enforce_safe_root() {
+        for args in [
+            vec!["openpencil", "components", "../outside.fig"],
+            vec!["openpencil", "bindings", "../outside.fig"],
+            vec!["openpencil", "fonts", "../outside.fig"],
+            vec!["openpencil", "specs", "../outside.fig"],
+            vec![
+                "openpencil",
+                "diff",
+                "../outside.fig",
+                "after.fig",
+                "--nodes",
+            ],
+            vec!["openpencil", "analyze", "../outside.fig"],
+            vec!["openpencil", "tokens", "../outside.fig"],
+            vec!["openpencil", "export", "../outside.fig"],
+        ] {
+            let err = execute_with(&parse(&args), &MockDocumentEngine, &StubSemanticPluginHost)
+                .unwrap_err();
+            assert!(
+                matches!(err, CliError::Core(CoreError::PathOutsideRoot(_))),
+                "expected PathOutsideRoot for {args:?}, got {err:?}"
+            );
+        }
     }
 }

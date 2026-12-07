@@ -5,6 +5,7 @@ pub mod patch;
 #[cfg(feature = "render")]
 pub mod render;
 pub mod safe_root;
+mod semantic;
 
 pub use contract::{
     AutoLayoutSummary, ComponentSummary, CoreError, DiffEntry, DiffReport, DocumentEngine,

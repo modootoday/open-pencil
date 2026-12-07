@@ -1,13 +1,13 @@
 use std::error::Error;
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use mlua::serde::SerializeOptions;
 use mlua::{
-    Function, HookTriggers, Lua, LuaOptions, LuaSerdeExt, MetaMethod, MultiValue, RegistryKey,
-    StdLib, Table, UserData, UserDataMethods, Value, Variadic, VmState,
+    FromLuaMulti, Function, HookTriggers, Lua, LuaOptions, LuaSerdeExt, MetaMethod, MultiValue,
+    RegistryKey, StdLib, Table, UserData, UserDataMethods, Value, Variadic, VmState,
 };
 use op_core::{CoreError, DocumentEngine, PatchOp, SafeRoot};
 
@@ -335,14 +335,18 @@ fn register_hardened_pcall(
     Ok(())
 }
 
+fn lua_serde_options() -> SerializeOptions {
+    SerializeOptions::new()
+        .serialize_none_to_null(false)
+        .serialize_unit_to_null(false)
+}
+
 pub(crate) fn json_to_lua(lua: &Lua, value: &serde_json::Value) -> Result<Value, PluginError> {
     if value.is_null() {
         return Ok(Value::Nil);
     }
-    let options = SerializeOptions::new()
-        .serialize_none_to_null(false)
-        .serialize_unit_to_null(false);
-    lua.to_value_with(value, options).map_err(map_lua_error)
+    lua.to_value_with(value, lua_serde_options())
+        .map_err(map_lua_error)
 }
 
 pub(crate) fn lua_to_json(lua: &Lua, value: Value) -> Result<serde_json::Value, PluginError> {
@@ -417,7 +421,7 @@ fn serialize_result<T: serde::Serialize>(
     res: Result<T, CoreError>,
 ) -> mlua::Result<Value> {
     let val = res.map_err(mlua::Error::external)?;
-    lua.to_value(&val)
+    lua.to_value_with(&val, lua_serde_options())
 }
 
 fn wrap_readonly_namespace(lua: &Lua, backing: Table, label: &str) -> Result<Value, PluginError> {
@@ -431,58 +435,15 @@ fn wrap_readonly_namespace(lua: &Lua, backing: Table, label: &str) -> Result<Val
     Ok(Value::UserData(ud))
 }
 
-struct BridgeHandlers {
-    formats: mlua::Function,
-    info: mlua::Function,
-    pages: mlua::Function,
-    tree: mlua::Function,
-    node: mlua::Function,
-    find: mlua::Function,
-    query: mlua::Function,
-    variables: mlua::Function,
-    patch: mlua::Function,
-}
-
-fn attach_bridge_handlers(
+fn attach_shared_handlers(
     op: &Table,
     doc: &Table,
-    handlers: &BridgeHandlers,
+    shared: &[(&str, Function)],
 ) -> Result<(), PluginError> {
-    op.set("formats", handlers.formats.clone())
-        .map_err(map_lua_error)?;
-    op.set("info", handlers.info.clone())
-        .map_err(map_lua_error)?;
-    op.set("pages", handlers.pages.clone())
-        .map_err(map_lua_error)?;
-    op.set("tree", handlers.tree.clone())
-        .map_err(map_lua_error)?;
-    op.set("node", handlers.node.clone())
-        .map_err(map_lua_error)?;
-    op.set("find", handlers.find.clone())
-        .map_err(map_lua_error)?;
-    op.set("query", handlers.query.clone())
-        .map_err(map_lua_error)?;
-    op.set("variables", handlers.variables.clone())
-        .map_err(map_lua_error)?;
-    op.set("patch", handlers.patch.clone())
-        .map_err(map_lua_error)?;
-
-    doc.set("open", handlers.info.clone())
-        .map_err(map_lua_error)?;
-    doc.set("pages", handlers.pages.clone())
-        .map_err(map_lua_error)?;
-    doc.set("tree", handlers.tree.clone())
-        .map_err(map_lua_error)?;
-    doc.set("node", handlers.node.clone())
-        .map_err(map_lua_error)?;
-    doc.set("find", handlers.find.clone())
-        .map_err(map_lua_error)?;
-    doc.set("query", handlers.query.clone())
-        .map_err(map_lua_error)?;
-    doc.set("variables", handlers.variables.clone())
-        .map_err(map_lua_error)?;
-    doc.set("patch", handlers.patch.clone())
-        .map_err(map_lua_error)?;
+    for (name, func) in shared {
+        op.set(*name, func.clone()).map_err(map_lua_error)?;
+        doc.set(*name, func.clone()).map_err(map_lua_error)?;
+    }
     Ok(())
 }
 
@@ -494,6 +455,28 @@ fn require_capability(granted: bool, cap_name: &str) -> mlua::Result<()> {
             "missing required plugin capability `{cap_name}`"
         ))))
     }
+}
+
+fn make_doc_read_handler<A, R, F>(
+    lua: &Lua,
+    engine: &Arc<dyn DocumentEngine>,
+    safe_root: &SafeRoot,
+    can_read: bool,
+    op_fn: F,
+) -> Result<Function, PluginError>
+where
+    A: FromLuaMulti,
+    R: serde::Serialize,
+    F: Fn(&dyn DocumentEngine, &Path, A) -> Result<R, CoreError> + Send + Sync + 'static,
+{
+    let eng = Arc::clone(engine);
+    let root = safe_root.clone();
+    lua.create_function(move |lua, (target, args): (Value, A)| {
+        require_capability(can_read, "doc:read")?;
+        let resolved = resolve_target(&root, target)?;
+        serialize_result(lua, op_fn(eng.as_ref(), &resolved, args))
+    })
+    .map_err(map_lua_error)
 }
 
 fn register_op_bridge(
@@ -509,85 +492,114 @@ fn register_op_bridge(
 
     let eng = Arc::clone(engine);
     let formats_fn = lua
-        .create_function(move |lua, ()| lua.to_value(&eng.formats()))
+        .create_function(move |lua, ()| lua.to_value_with(&eng.formats(), lua_serde_options()))
         .map_err(map_lua_error)?;
+    op.set("formats", formats_fn).map_err(map_lua_error)?;
+
+    let info_fn = make_doc_read_handler(lua, engine, safe_root, can_read, |eng, path, (): ()| {
+        eng.info(path)
+    })?;
+    op.set("info", info_fn.clone()).map_err(map_lua_error)?;
+    doc.set("open", info_fn).map_err(map_lua_error)?;
+
+    let pages_fn = make_doc_read_handler(lua, engine, safe_root, can_read, |eng, path, (): ()| {
+        eng.pages(path)
+    })?;
+    let tree_fn = make_doc_read_handler(
+        lua,
+        engine,
+        safe_root,
+        can_read,
+        |eng, path, (page, depth): (Option<usize>, Option<usize>)| {
+            eng.tree(path, page.unwrap_or(0), depth)
+        },
+    )?;
+    let node_fn = make_doc_read_handler(
+        lua,
+        engine,
+        safe_root,
+        can_read,
+        |eng, path, (page, id): (Option<usize>, String)| eng.node(path, page.unwrap_or(0), &id),
+    )?;
+    let find_fn = make_doc_read_handler(
+        lua,
+        engine,
+        safe_root,
+        can_read,
+        |eng, path, (query, page): (String, Option<usize>)| eng.find(path, &query, page),
+    )?;
+    let query_fn = make_doc_read_handler(
+        lua,
+        engine,
+        safe_root,
+        can_read,
+        |eng, path, (selector, page): (String, Option<usize>)| eng.query(path, &selector, page),
+    )?;
+    let variables_fn =
+        make_doc_read_handler(lua, engine, safe_root, can_read, |eng, path, (): ()| {
+            eng.variables(path)
+        })?;
+    let node_detail_fn = make_doc_read_handler(
+        lua,
+        engine,
+        safe_root,
+        can_read,
+        |eng, path, (page, id): (Option<usize>, String)| {
+            eng.node_detail(path, page.unwrap_or(0), &id)
+        },
+    )?;
+    let page_details_fn = make_doc_read_handler(
+        lua,
+        engine,
+        safe_root,
+        can_read,
+        |eng, path, (page, depth): (Option<usize>, Option<usize>)| {
+            eng.page_details(path, page.unwrap_or(0), depth)
+        },
+    )?;
+    let resolved_variables_fn = make_doc_read_handler(
+        lua,
+        engine,
+        safe_root,
+        can_read,
+        |eng, path, mode: Option<String>| eng.resolved_variables(path, mode.as_deref()),
+    )?;
+    let components_fn =
+        make_doc_read_handler(lua, engine, safe_root, can_read, |eng, path, (): ()| {
+            eng.components(path)
+        })?;
+    let bindings_fn = make_doc_read_handler(
+        lua,
+        engine,
+        safe_root,
+        can_read,
+        |eng, path, page: Option<usize>| eng.bindings(path, page),
+    )?;
+    let fonts_fn = make_doc_read_handler(lua, engine, safe_root, can_read, |eng, path, (): ()| {
+        eng.fonts(path)
+    })?;
+    let specs_fn = make_doc_read_handler(lua, engine, safe_root, can_read, |eng, path, (): ()| {
+        eng.specs(path)
+    })?;
+    let read_text_fn =
+        make_doc_read_handler(lua, engine, safe_root, can_read, |eng, path, (): ()| {
+            eng.read_design_text(path)
+        })?;
 
     let eng = Arc::clone(engine);
     let root = safe_root.clone();
-    let info_fn = lua
-        .create_function(move |lua, target: Value| {
-            require_capability(can_read, "doc:read")?;
-            let resolved = resolve_target(&root, target)?;
-            serialize_result(lua, eng.info(&resolved))
-        })
-        .map_err(map_lua_error)?;
-
-    let eng = Arc::clone(engine);
-    let root = safe_root.clone();
-    let pages_fn = lua
-        .create_function(move |lua, target: Value| {
-            require_capability(can_read, "doc:read")?;
-            let resolved = resolve_target(&root, target)?;
-            serialize_result(lua, eng.pages(&resolved))
-        })
-        .map_err(map_lua_error)?;
-
-    let eng = Arc::clone(engine);
-    let root = safe_root.clone();
-    let tree_fn = lua
+    let diff_nodes_fn = lua
         .create_function(
-            move |lua, (target, page, depth): (Value, Option<usize>, Option<usize>)| {
+            move |lua, (before, after, page): (Value, Value, Option<usize>)| {
                 require_capability(can_read, "doc:read")?;
-                let resolved = resolve_target(&root, target)?;
-                serialize_result(lua, eng.tree(&resolved, page.unwrap_or(0), depth))
+                let resolved_before = resolve_target(&root, before)?;
+                let resolved_after = resolve_target(&root, after)?;
+                serialize_result(
+                    lua,
+                    eng.diff_nodes(&resolved_before, &resolved_after, page.unwrap_or(0)),
+                )
             },
         )
-        .map_err(map_lua_error)?;
-
-    let eng = Arc::clone(engine);
-    let root = safe_root.clone();
-    let node_fn = lua
-        .create_function(
-            move |lua, (target, page, id): (Value, Option<usize>, String)| {
-                require_capability(can_read, "doc:read")?;
-                let resolved = resolve_target(&root, target)?;
-                serialize_result(lua, eng.node(&resolved, page.unwrap_or(0), &id))
-            },
-        )
-        .map_err(map_lua_error)?;
-
-    let eng = Arc::clone(engine);
-    let root = safe_root.clone();
-    let find_fn = lua
-        .create_function(
-            move |lua, (target, query, page): (Value, String, Option<usize>)| {
-                require_capability(can_read, "doc:read")?;
-                let resolved = resolve_target(&root, target)?;
-                serialize_result(lua, eng.find(&resolved, &query, page))
-            },
-        )
-        .map_err(map_lua_error)?;
-
-    let eng = Arc::clone(engine);
-    let root = safe_root.clone();
-    let query_fn = lua
-        .create_function(
-            move |lua, (target, selector, page): (Value, String, Option<usize>)| {
-                require_capability(can_read, "doc:read")?;
-                let resolved = resolve_target(&root, target)?;
-                serialize_result(lua, eng.query(&resolved, &selector, page))
-            },
-        )
-        .map_err(map_lua_error)?;
-
-    let eng = Arc::clone(engine);
-    let root = safe_root.clone();
-    let variables_fn = lua
-        .create_function(move |lua, target: Value| {
-            require_capability(can_read, "doc:read")?;
-            let resolved = resolve_target(&root, target)?;
-            serialize_result(lua, eng.variables(&resolved))
-        })
         .map_err(map_lua_error)?;
 
     let eng = Arc::clone(engine);
@@ -619,18 +631,28 @@ fn register_op_bridge(
         )
         .map_err(map_lua_error)?;
 
-    let handlers = BridgeHandlers {
-        formats: formats_fn,
-        info: info_fn,
-        pages: pages_fn,
-        tree: tree_fn,
-        node: node_fn,
-        find: find_fn,
-        query: query_fn,
-        variables: variables_fn,
-        patch: patch_fn,
-    };
-    attach_bridge_handlers(&op, &doc, &handlers)?;
+    attach_shared_handlers(
+        &op,
+        &doc,
+        &[
+            ("pages", pages_fn),
+            ("tree", tree_fn),
+            ("node", node_fn),
+            ("find", find_fn),
+            ("query", query_fn),
+            ("variables", variables_fn),
+            ("node_detail", node_detail_fn),
+            ("page_details", page_details_fn),
+            ("resolved_variables", resolved_variables_fn),
+            ("components", components_fn),
+            ("bindings", bindings_fn),
+            ("fonts", fonts_fn),
+            ("specs", specs_fn),
+            ("diff_nodes", diff_nodes_fn),
+            ("read_text", read_text_fn),
+            ("patch", patch_fn),
+        ],
+    )?;
     let readonly_doc = wrap_readonly_namespace(lua, doc, "op.doc")?;
     op.set("doc", readonly_doc).map_err(map_lua_error)?;
     let readonly_op = wrap_readonly_namespace(lua, op, "op")?;

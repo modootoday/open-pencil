@@ -321,16 +321,25 @@ mod tests {
             "fig_pages",
             "fig_tree",
             "fig_node",
+            "fig_node_detail",
+            "fig_page_details",
             "fig_find",
             "fig_query",
             "fig_variables",
+            "fig_resolved_variables",
+            "fig_components",
+            "fig_bindings",
+            "fig_fonts",
+            "fig_specs",
             "fig_diff",
+            "fig_diff_nodes",
+            "fig_preview_patch",
             "fig_patch",
             "plugin:hello:summary",
         ] {
             assert!(names.contains(&expected), "missing tool {expected}");
         }
-        let expected_count = if cfg!(feature = "render") { 12 } else { 11 };
+        let expected_count = if cfg!(feature = "render") { 21 } else { 20 };
         assert_eq!(tools.len(), expected_count);
 
         for tool in tools {
@@ -344,6 +353,9 @@ mod tests {
                 assert_eq!(tool["annotations"]["destructiveHint"], true);
             } else {
                 assert_eq!(tool["annotations"]["readOnlyHint"], true);
+                assert_eq!(tool["annotations"]["destructiveHint"], false);
+                assert_eq!(tool["annotations"]["idempotentHint"], true);
+                assert_eq!(tool["annotations"]["openWorldHint"], false);
             }
         }
     }
@@ -531,6 +543,42 @@ mod tests {
         );
         assert_eq!(diff_escaped["result"]["isError"], true);
 
+        let node_detail_escaped = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"fig_node_detail","arguments":{"path":"../outside/escape.fig","node_id":"1:2"}}}"#,
+        );
+        assert_eq!(node_detail_escaped["result"]["isError"], true);
+        assert!(
+            node_detail_escaped["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("escapes workspace root")
+        );
+
+        let diff_nodes_after_escaped = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"fig_diff_nodes","arguments":{"before":"inside.fig","after":"../outside/escape.fig"}}}"#,
+        );
+        assert_eq!(diff_nodes_after_escaped["result"]["isError"], true);
+        assert!(
+            diff_nodes_after_escaped["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("escapes workspace root")
+        );
+
+        let diff_nodes_before_escaped = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":35,"method":"tools/call","params":{"name":"fig_diff_nodes","arguments":{"before":"../outside/escape.fig","after":"inside.fig"}}}"#,
+        );
+        assert_eq!(diff_nodes_before_escaped["result"]["isError"], true);
+        assert!(
+            diff_nodes_before_escaped["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("escapes workspace root")
+        );
+
         let _ = std::fs::remove_dir_all(&temp_base);
     }
 
@@ -608,7 +656,7 @@ mod tests {
         assert_eq!(r2["id"], 2);
         assert_eq!(r2["result"], json!({}));
         assert_eq!(r3["id"], 3);
-        let expected_count = if cfg!(feature = "render") { 12 } else { 11 };
+        let expected_count = if cfg!(feature = "render") { 21 } else { 20 };
         assert_eq!(
             r3["result"]["tools"].as_array().unwrap().len(),
             expected_count
@@ -686,13 +734,25 @@ mod tests {
             &server,
             r#"{"jsonrpc":"2.0","id":71,"method":"resources/templates/list"}"#,
         );
-        assert_eq!(
-            templates["result"]["resourceTemplates"]
-                .as_array()
-                .unwrap()
-                .len(),
-            3
-        );
+        let template_list = templates["result"]["resourceTemplates"].as_array().unwrap();
+        assert_eq!(template_list.len(), 6);
+        let template_uris: Vec<&str> = template_list
+            .iter()
+            .filter_map(|t| t["uriTemplate"].as_str())
+            .collect();
+        for expected_uri in [
+            "fig://doc/{path}/tree",
+            "fig://doc/{path}/variables",
+            "fig://doc/{path}/tokens/{format}",
+            "fig://doc/{path}/components",
+            "fig://doc/{path}/fonts",
+            "fig://doc/{path}/bindings",
+        ] {
+            assert!(
+                template_uris.contains(&expected_uri),
+                "missing template {expected_uri}"
+            );
+        }
 
         let read_tree = call_json(
             &server,
@@ -705,13 +765,195 @@ mod tests {
                 .contains("Card")
         );
 
+        let read_components = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":74,"method":"resources/read","params":{"uri":"fig://doc/demo.fig/components"}}"#,
+        );
+        assert_eq!(
+            read_components["result"]["contents"][0]["mimeType"],
+            "application/json"
+        );
+        assert!(
+            read_components["result"]["contents"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Card")
+        );
+
+        let read_fonts = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":75,"method":"resources/read","params":{"uri":"fig://doc/demo.fig/fonts"}}"#,
+        );
+        assert_eq!(
+            read_fonts["result"]["contents"][0]["mimeType"],
+            "application/json"
+        );
+        assert!(
+            read_fonts["result"]["contents"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Inter")
+        );
+
+        let read_bindings = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":76,"method":"resources/read","params":{"uri":"fig://doc/demo.fig/bindings"}}"#,
+        );
+        assert_eq!(
+            read_bindings["result"]["contents"][0]["mimeType"],
+            "application/json"
+        );
+        assert!(
+            read_bindings["result"]["contents"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("surface/primary")
+        );
+
         let escape_read = call_json(
             &server,
             r#"{"jsonrpc":"2.0","id":73,"method":"resources/read","params":{"uri":"fig://doc/../outside.fig/tree"}}"#,
         );
         assert_eq!(escape_read["error"]["code"], -32602);
 
+        for escaped_suffix in ["components", "fonts", "bindings"] {
+            let escaped = call_json(
+                &server,
+                &format!(
+                    r#"{{"jsonrpc":"2.0","id":77,"method":"resources/read","params":{{"uri":"fig://doc/../outside.fig/{escaped_suffix}"}}}}"#
+                ),
+            );
+            assert_eq!(escaped["error"]["code"], -32602);
+        }
+
+        let too_large = resources::read_resource_with_budget(
+            server.engine(),
+            server.plugins(),
+            server.safe_root(),
+            "fig://doc/demo.fig/components",
+            10,
+        );
+        assert!(matches!(
+            too_large,
+            Err(ResourceReadError::TooLarge { limit: 10, .. })
+        ));
+
         let _ = std::fs::remove_dir_all(&temp_base);
+    }
+
+    #[test]
+    fn calls_all_new_inspection_and_preview_tools() {
+        let server = test_server();
+
+        let node_detail = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"fig_node_detail","arguments":{"path":"demo.fig","node_id":"1:2"}}}"#,
+        );
+        assert_eq!(node_detail["result"]["isError"], false);
+        let detail_text = node_detail["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(detail_text.contains("\"font_family\": \"Inter\""));
+        assert!(detail_text.contains("\"bound_variables\""));
+
+        let page_details = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":102,"method":"tools/call","params":{"name":"fig_page_details","arguments":{"path":"demo.fig","page_index":0,"max_depth":1,"cursor":"0","limit":1}}}"#,
+        );
+        assert_eq!(page_details["result"]["isError"], false);
+        let page_details_body: Value = serde_json::from_str(
+            page_details["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(page_details_body["total"], 2);
+        assert_eq!(page_details_body["nextCursor"], "1");
+        assert_eq!(page_details_body["items"].as_array().unwrap().len(), 1);
+
+        let resolved_vars = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":103,"method":"tools/call","params":{"name":"fig_resolved_variables","arguments":{"path":"demo.fig","mode":"mode:1"}}}"#,
+        );
+        assert_eq!(resolved_vars["result"]["isError"], false);
+        let resolved_text = resolved_vars["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(resolved_text.contains("surface/primary"));
+        assert!(resolved_text.contains("\"mode\": \"mode:1\""));
+
+        let components = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":104,"method":"tools/call","params":{"name":"fig_components","arguments":{"path":"demo.fig","cursor":"0","limit":1}}}"#,
+        );
+        assert_eq!(components["result"]["isError"], false);
+        let components_body: Value =
+            serde_json::from_str(components["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(components_body["total"], 1);
+        assert_eq!(components_body["items"][0]["name"], "Card");
+
+        let bindings = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":105,"method":"tools/call","params":{"name":"fig_bindings","arguments":{"path":"demo.fig","page_index":0,"cursor":"0","limit":1}}}"#,
+        );
+        assert_eq!(bindings["result"]["isError"], false);
+        let bindings_body: Value =
+            serde_json::from_str(bindings["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(bindings_body["total"], 1);
+        assert_eq!(bindings_body["items"][0]["field"], "fills[0].color");
+
+        let fonts = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":106,"method":"tools/call","params":{"name":"fig_fonts","arguments":{"path":"demo.fig"}}}"#,
+        );
+        assert_eq!(fonts["result"]["isError"], false);
+        assert!(
+            fonts["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Inter")
+        );
+
+        let specs = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":107,"method":"tools/call","params":{"name":"fig_specs","arguments":{"path":"demo.fig"}}}"#,
+        );
+        assert_eq!(specs["result"]["isError"], false);
+        assert_eq!(
+            specs["result"]["content"][0]["text"].as_str().unwrap(),
+            "[]"
+        );
+
+        let diff_nodes = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":108,"method":"tools/call","params":{"name":"fig_diff_nodes","arguments":{"before":"a.fig","after":"b.fig","page_index":0}}}"#,
+        );
+        assert_eq!(diff_nodes["result"]["isError"], false);
+        let diff_body: Value =
+            serde_json::from_str(diff_nodes["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(diff_body["page_index"], 0);
+        assert!(diff_body["added"].is_array());
+        assert!(diff_body["removed"].is_array());
+        assert!(diff_body["changed"].is_array());
+
+        let preview_patch = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":109,"method":"tools/call","params":{"name":"fig_preview_patch","arguments":{"path":"demo.fig","ops":[{"op":"rename_node","node_id":"1:2","name":"Updated Card"}]}}}"#,
+        );
+        assert_eq!(preview_patch["result"]["isError"], false);
+        let preview_body: Value = serde_json::from_str(
+            preview_patch["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(preview_body["dry_run"], true);
+        assert_eq!(preview_body["wrote"], false);
+        assert_eq!(preview_body["changed_count"], 1);
+        assert_eq!(preview_body["changes"][0]["field"], "name");
     }
 
     #[cfg(feature = "http")]

@@ -4,12 +4,17 @@
     {
       "name": "analyze",
       "path": "plugins/analyze/plugin.lua",
-      "sha256": "c2bb8c2aabd2566ca12ef078498624fc0035174855dd7f9586f4a27162f7eca7"
+      "sha256": "f9dcff0c08439ed58be7e51972f2f497f4fb82fa68fc6b3a6ca1723283a5f866"
+    },
+    {
+      "name": "drawio",
+      "path": "plugins/drawio/plugin.lua",
+      "sha256": "6acb5c1670bfc4b331c07b7c433445903701452f23ee8e86ecd4bacd0b4eb5e0"
     },
     {
       "name": "export",
       "path": "plugins/export/plugin.lua",
-      "sha256": "39b6348cf96c63fbf94759e389c02160f688c77982b57337d1781b83abe29004"
+      "sha256": "912b2e7a32de62644cb9e6c513a8dd6aeca82bb23a73b2825a447a8ba3ee1154"
     },
     {
       "name": "hello",
@@ -19,12 +24,22 @@
     {
       "name": "lint",
       "path": "plugins/lint/plugin.lua",
-      "sha256": "978bc768eb8fe3ae8045a0d21ad30624cf9c1bf9afc55f03235a8b995f3be3e2"
+      "sha256": "438f7e52c30ca23184c9e0361ebb7b9c8d2915d865a86f9ed2685fb5ec242f05"
+    },
+    {
+      "name": "mermaid",
+      "path": "plugins/mermaid/plugin.lua",
+      "sha256": "bc2b8e58fba68b5b82c8c858ddc1255624a2aca2f72972cf300d6121095701f6"
+    },
+    {
+      "name": "pen",
+      "path": "plugins/pen/plugin.lua",
+      "sha256": "0e0b69a52ba6dd62bb743f16ffa25f64aad6c1153d3cdee260d27234580e5c05"
     },
     {
       "name": "tokens",
       "path": "plugins/tokens/plugin.lua",
-      "sha256": "46c1ce91e55f9fa84f4ac1d13e25ceac56035eb036f406727ade423fcf1b6d1b"
+      "sha256": "8833db96ecead81476f27d4b79259400b52661a103bff07d6a07480d6db16a42"
     }
   ]
 }

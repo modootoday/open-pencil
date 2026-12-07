@@ -3,17 +3,24 @@ use std::path::Path;
 
 use open_pencil_fig::Document;
 use open_pencil_fig::expand::{Expansion, Occurrence, OccurrenceId};
-use open_pencil_fig::index::{NO_GUID, guid_string};
 use open_pencil_fig::model::NodeChange;
 use open_pencil_scene_graph::Variables;
 use open_pencil_scene_graph::variables::{ReadError, VariableType};
+use serde::Serialize;
 
 use crate::contract::{
-    CoreError, DiffEntry, DiffReport, DocumentEngine, DocumentInfo, LayerMatch, NodeSummary,
-    PageSummary, PageTree, VariableCollectionSummary, VariableSummary, VariablesSummary,
+    ComponentSummary, CoreError, DiffEntry, DiffReport, DocumentEngine, DocumentInfo, FontSummary,
+    LayerBindingSummary, LayerMatch, NodeDetail, NodeDiffReport, NodeSummary, PageSummary,
+    PageTree, ResolvedVariablesReport, SpecSummary, VariableCollectionSummary, VariableSummary,
+    VariablesSummary,
 };
 use crate::patch::{PatchOp, PatchReport, patch_fig_file};
 use crate::safe_root::SafeRoot;
+use crate::semantic::{
+    diff_page_nodes, expand_page_nodes, extract_bindings, extract_components, extract_fonts,
+    extract_node_detail, extract_page_details, extract_resolved_variables, extract_specs,
+    read_design_text_file,
+};
 
 /// Native `.fig` document engine backed by `open-pencil-fig` and `open-pencil-scene-graph`.
 #[derive(Debug, Clone)]
@@ -238,16 +245,84 @@ impl DocumentEngine for FigDocumentEngine {
     ) -> Result<PatchReport, CoreError> {
         patch_fig_file(&self.safe_root, path, output, ops, dry_run)
     }
+
+    fn node_detail(
+        &self,
+        path: &Path,
+        page_index: usize,
+        node_id: &str,
+    ) -> Result<NodeDetail, CoreError> {
+        let doc = self.open_document(path)?;
+        extract_node_detail(&doc, page_index, node_id)
+    }
+
+    fn page_details(
+        &self,
+        path: &Path,
+        page_index: usize,
+        max_depth: Option<usize>,
+    ) -> Result<Vec<NodeDetail>, CoreError> {
+        let doc = self.open_document(path)?;
+        extract_page_details(&doc, page_index, max_depth)
+    }
+
+    fn resolved_variables(
+        &self,
+        path: &Path,
+        mode: Option<&str>,
+    ) -> Result<ResolvedVariablesReport, CoreError> {
+        let doc = self.open_document(path)?;
+        extract_resolved_variables(&doc, mode)
+    }
+
+    fn components(&self, path: &Path) -> Result<Vec<ComponentSummary>, CoreError> {
+        let doc = self.open_document(path)?;
+        extract_components(&doc)
+    }
+
+    fn bindings(
+        &self,
+        path: &Path,
+        page_index: Option<usize>,
+    ) -> Result<Vec<LayerBindingSummary>, CoreError> {
+        let doc = self.open_document(path)?;
+        extract_bindings(&doc, page_index)
+    }
+
+    fn fonts(&self, path: &Path) -> Result<Vec<FontSummary>, CoreError> {
+        let doc = self.open_document(path)?;
+        extract_fonts(&doc)
+    }
+
+    fn specs(&self, path: &Path) -> Result<Vec<SpecSummary>, CoreError> {
+        let doc = self.open_document(path)?;
+        extract_specs(&doc)
+    }
+
+    fn diff_nodes(
+        &self,
+        before: &Path,
+        after: &Path,
+        page_index: usize,
+    ) -> Result<NodeDiffReport, CoreError> {
+        let before_doc = self.open_document(before)?;
+        let after_doc = self.open_document(after)?;
+        diff_page_nodes(before, after, &before_doc, &after_doc, page_index)
+    }
+
+    fn read_design_text(&self, path: &Path) -> Result<String, CoreError> {
+        read_design_text_file(&self.safe_root, path)
+    }
 }
 
-fn map_read_error(err: &ReadError) -> CoreError {
+pub(crate) fn map_read_error(err: &ReadError) -> CoreError {
     match err {
         ReadError::Fig(fig_err) => CoreError::Fig(*fig_err),
         ReadError::AmbiguousResource { .. } => CoreError::Fig(open_pencil_fig::Error::Message),
     }
 }
 
-fn target_pages(
+pub(crate) fn target_pages(
     doc: &Document,
     page_index: Option<usize>,
 ) -> Result<std::ops::Range<usize>, CoreError> {
@@ -292,97 +367,31 @@ fn collect_pages(doc: &Document) -> Result<Vec<PageSummary>, CoreError> {
     Ok(pages)
 }
 
-fn get_occurrence<'a>(expansion: &'a Expansion<'_>, id: OccurrenceId) -> Option<&'a Occurrence> {
+pub(crate) fn get_occurrence<'a>(
+    expansion: &'a Expansion<'_>,
+    id: OccurrenceId,
+) -> Option<&'a Occurrence> {
     if id == OccurrenceId::NONE {
         return None;
     }
     expansion.occurrences.get(id)
 }
 
-fn expand_page_nodes(
-    doc: &Document,
-    page_index: usize,
-    max_depth: Option<usize>,
-) -> Result<PageTree, CoreError> {
-    let page_count = doc.index.pages.len();
-    let expansion = doc.expand_page(page_index).ok_or(CoreError::InvalidPage {
-        index: page_index,
-        page_count,
-    })?;
-    let props = doc.properties(&expansion)?;
-
-    if expansion.occurrences.is_empty() {
-        return Ok(PageTree {
-            page_index,
-            page_name: String::new(),
-            nodes: Vec::new(),
-        });
-    }
-
-    let mut nodes = Vec::new();
-    let mut stack = vec![(OccurrenceId(0), 0usize)];
-    while let Some((occ_id, depth)) = stack.pop() {
-        let Some(occ) = get_occurrence(&expansion, occ_id) else {
-            continue;
-        };
-
-        let mut children = Vec::new();
-        let mut child_id = occ.first_child;
-        while let Some(child_occ) = get_occurrence(&expansion, child_id) {
-            children.push(child_id);
-            child_id = child_occ.next_sibling;
-        }
-        let child_count = children.len();
-
-        if max_depth.is_none_or(|limit| depth < limit) {
-            for child in children.into_iter().rev() {
-                stack.push((child, depth + 1));
-            }
-        }
-
-        if max_depth.is_none_or(|limit| depth <= limit) {
-            let fields = props.of(occ_id)?;
-            let guid = doc
-                .index
-                .records
-                .get(occ.record)
-                .map_or(NO_GUID, |record| record.guid);
-            let id = guid_string(guid);
-            let name = fields.name().cloned().unwrap_or_default();
-            let kind = node_kind(&fields);
-            nodes.push(NodeSummary {
-                id,
-                name,
-                kind,
-                depth,
-                child_count,
-            });
-        }
-    }
-
-    let page_name = nodes
-        .first()
-        .map(|node| node.name.clone())
-        .unwrap_or_default();
-    Ok(PageTree {
-        page_index,
-        page_name,
-        nodes,
+pub(crate) fn enum_name<T: Serialize>(value: &T) -> Option<String> {
+    serde_json::to_value(value).ok().and_then(|val| match val {
+        serde_json::Value::String(name) if !name.is_empty() => Some(name.to_ascii_uppercase()),
+        _ => None,
     })
 }
 
-fn node_kind(fields: &NodeChange) -> String {
+pub(crate) fn node_kind(fields: &NodeChange) -> String {
     fields
         .r#type()
-        .and_then(|node_type| serde_json::to_value(node_type).ok())
-        .and_then(|value| match value {
-            serde_json::Value::String(name) if !name.is_empty() => Some(name.to_ascii_uppercase()),
-            _ => None,
-        })
+        .and_then(enum_name)
         .unwrap_or_else(|| "UNKNOWN".to_owned())
 }
 
-const fn variable_type_name(ty: VariableType) -> &'static str {
+pub(crate) const fn variable_type_name(ty: VariableType) -> &'static str {
     match ty {
         VariableType::Color => "COLOR",
         VariableType::Float => "FLOAT",

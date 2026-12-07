@@ -1176,4 +1176,367 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn wave5_doc_read_bridges_succeed_and_fail_closed_without_capability() {
+        let base = temp_workspace("wave5-bridges-01");
+        let workspace = base.join("ws");
+        let plugins_dir = base.join("plugins");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(workspace.join("a.fig"), b"a").unwrap();
+        std::fs::write(workspace.join("b.fig"), b"b").unwrap();
+        std::fs::write(workspace.join("notes.pen"), b"{}").unwrap();
+
+        let nocap_dir = plugins_dir.join("nocap");
+        std::fs::create_dir_all(&nocap_dir).unwrap();
+        std::fs::write(
+            nocap_dir.join("plugin.lua"),
+            r#"
+            return {
+              name = "nocap",
+              version = "0.1.0",
+              description = "No capabilities",
+              commands = {
+                call = {
+                  description = "Try Wave 5 bridge call",
+                  run = function(input)
+                    local m = input.method
+                    if m == "node_detail" then return op.node_detail("a.fig", 0, "1:2")
+                    elseif m == "page_details" then return op.page_details("a.fig", 0, 1)
+                    elseif m == "resolved_variables" then return op.resolved_variables("a.fig", "mode:1")
+                    elseif m == "components" then return op.components("a.fig")
+                    elseif m == "bindings" then return op.bindings("a.fig", 0)
+                    elseif m == "fonts" then return op.fonts("a.fig")
+                    elseif m == "specs" then return op.specs("a.fig")
+                    elseif m == "diff_nodes" then return op.diff_nodes("a.fig", "b.fig", 0)
+                    elseif m == "read_text" then return op.read_text("notes.pen")
+                    elseif m == "doc_node_detail" then return op.doc.node_detail("a.fig", 0, "1:2")
+                    elseif m == "doc_page_details" then return op.doc.page_details("a.fig", 0, 1)
+                    elseif m == "doc_resolved_variables" then return op.doc.resolved_variables("a.fig")
+                    elseif m == "doc_components" then return op.doc.components("a.fig")
+                    elseif m == "doc_bindings" then return op.doc.bindings("a.fig")
+                    elseif m == "doc_fonts" then return op.doc.fonts("a.fig")
+                    elseif m == "doc_specs" then return op.doc.specs("a.fig")
+                    elseif m == "doc_diff_nodes" then return op.doc.diff_nodes("a.fig", "b.fig", 0)
+                    elseif m == "doc_read_text" then return op.doc.read_text("notes.pen")
+                    end
+                    error("unknown method")
+                  end,
+                },
+              },
+            }
+            "#,
+        )
+        .unwrap();
+
+        let host = LuaPluginHost::discover(
+            &plugins_dir,
+            Arc::new(MockDocumentEngine),
+            SafeRoot::new(&workspace).unwrap(),
+            SandboxLimits::default(),
+        )
+        .unwrap();
+
+        let ok = host
+            .eval_script(
+                r#"
+                local detail = op.node_detail("a.fig", 0, "1:2")
+                local doc_detail = op.doc.node_detail({ path = "a.fig" }, 0, "1:2")
+                local page_details = op.page_details("a.fig", 0, 1)
+                local doc_page_details = op.doc.page_details("a.fig", 0, 0)
+                local rvars = op.resolved_variables("a.fig", "mode:1")
+                local doc_rvars = op.doc.resolved_variables("a.fig")
+                local comps = op.components("a.fig")
+                local doc_comps = op.doc.components("a.fig")
+                local binds = op.bindings("a.fig", 0)
+                local doc_binds = op.doc.bindings("a.fig")
+                local fonts = op.fonts("a.fig")
+                local doc_fonts = op.doc.fonts("a.fig")
+                local specs = op.specs("a.fig")
+                local doc_specs = op.doc.specs("a.fig")
+                local diff = op.diff_nodes("a.fig", "b.fig", 0)
+                local doc_diff = op.doc.diff_nodes("a.fig", "b.fig", 0)
+                local txt = op.read_text("notes.pen")
+                local doc_txt = op.doc.read_text("notes.pen")
+                return {
+                    detail_name = detail.name,
+                    doc_detail_width = doc_detail.bounds.width,
+                    page_details_count = #page_details,
+                    doc_page_details_count = #doc_page_details,
+                    first_bounds_nil = page_details[1].bounds == nil,
+                    first_stroke_nil = page_details[1].stroke_weight == nil,
+                    rvars_mode = rvars.mode,
+                    doc_rvars_mode_nil = doc_rvars.mode == nil,
+                    doc_rvars_count = #doc_rvars.variables,
+                    comps_count = #comps,
+                    doc_comps_count = #doc_comps,
+                    binds_count = #binds,
+                    doc_binds_count = #doc_binds,
+                    fonts_family = fonts[1].family,
+                    doc_fonts_count = #doc_fonts,
+                    specs_count = #specs,
+                    doc_specs_count = #doc_specs,
+                    diff_page = diff.page_index,
+                    doc_diff_page = doc_diff.page_index,
+                    has_txt = type(txt) == "string" and #txt > 0,
+                    same_txt = txt == doc_txt,
+                }
+                "#,
+                json!(null),
+            )
+            .unwrap();
+
+        assert_eq!(ok["detail_name"], json!("Card"));
+        assert_eq!(ok["doc_detail_width"], json!(320.0));
+        assert_eq!(ok["page_details_count"], json!(2));
+        assert_eq!(ok["doc_page_details_count"], json!(1));
+        assert_eq!(ok["first_bounds_nil"], json!(true));
+        assert_eq!(ok["first_stroke_nil"], json!(true));
+        assert_eq!(ok["rvars_mode"], json!("mode:1"));
+        assert_eq!(ok["doc_rvars_mode_nil"], json!(true));
+        assert_eq!(ok["doc_rvars_count"], json!(1));
+        assert_eq!(ok["comps_count"], json!(1));
+        assert_eq!(ok["doc_comps_count"], json!(1));
+        assert_eq!(ok["binds_count"], json!(1));
+        assert_eq!(ok["doc_binds_count"], json!(1));
+        assert_eq!(ok["fonts_family"], json!("Inter"));
+        assert_eq!(ok["doc_fonts_count"], json!(1));
+        assert_eq!(ok["specs_count"], json!(0));
+        assert_eq!(ok["doc_specs_count"], json!(0));
+        assert_eq!(ok["diff_page"], json!(0));
+        assert_eq!(ok["doc_diff_page"], json!(0));
+        assert_eq!(ok["has_txt"], json!(true));
+        assert_eq!(ok["same_txt"], json!(true));
+
+        for method in [
+            "node_detail",
+            "page_details",
+            "resolved_variables",
+            "components",
+            "bindings",
+            "fonts",
+            "specs",
+            "diff_nodes",
+            "read_text",
+            "doc_node_detail",
+            "doc_page_details",
+            "doc_resolved_variables",
+            "doc_components",
+            "doc_bindings",
+            "doc_fonts",
+            "doc_specs",
+            "doc_diff_nodes",
+            "doc_read_text",
+        ] {
+            let err = host
+                .run_command("nocap", "call", json!({ "method": method }))
+                .unwrap_err();
+            assert!(
+                matches!(err, PluginError::SandboxViolation(_)),
+                "{method} must fail closed without doc:read, got {err:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn diff_nodes_enforces_safe_root_on_both_before_and_after_paths() {
+        let base = temp_workspace("diff-nodes-dual-saferoot");
+        let workspace = base.join("ws");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(workspace.join("before.fig"), b"before").unwrap();
+        std::fs::write(workspace.join("after.fig"), b"after").unwrap();
+        std::fs::write(outside.join("secret.fig"), b"secret").unwrap();
+
+        let host = make_host(&workspace);
+
+        let valid = host
+            .eval_script(
+                r#"
+                local a = op.diff_nodes("before.fig", "after.fig", 0)
+                local b = op.doc.diff_nodes({ path = "before.fig" }, { path = "after.fig" }, nil)
+                return { a_page = a.page_index, b_page = b.page_index }
+                "#,
+                json!(null),
+            )
+            .unwrap();
+        assert_eq!(valid["a_page"], json!(0));
+        assert_eq!(valid["b_page"], json!(0));
+
+        for script in [
+            r#"return op.diff_nodes("../outside/secret.fig", "after.fig", 0)"#,
+            r#"return op.diff_nodes("before.fig", "../outside/secret.fig", 0)"#,
+            r#"return op.diff_nodes({ path = "../outside/secret.fig" }, "after.fig", 0)"#,
+            r#"return op.diff_nodes("before.fig", { path = "../outside/secret.fig" }, 0)"#,
+            r#"return op.doc.diff_nodes("../outside/secret.fig", "after.fig", 0)"#,
+            r#"return op.doc.diff_nodes("before.fig", "../outside/secret.fig", 0)"#,
+        ] {
+            let err = host.eval_script(script, json!(null)).unwrap_err();
+            assert!(
+                matches!(err, PluginError::Core(CoreError::PathOutsideRoot(_))),
+                "expected PathOutsideRoot for `{script}`, got {err:?}"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn read_text_enforces_capability_safe_root_and_error_propagation() {
+        struct ReadTextProbeEngine;
+
+        impl DocumentEngine for ReadTextProbeEngine {
+            fn info(&self, path: &Path) -> Result<op_core::DocumentInfo, CoreError> {
+                MockDocumentEngine.info(path)
+            }
+            fn pages(&self, path: &Path) -> Result<Vec<op_core::PageSummary>, CoreError> {
+                MockDocumentEngine.pages(path)
+            }
+            fn tree(
+                &self,
+                path: &Path,
+                page_index: usize,
+                max_depth: Option<usize>,
+            ) -> Result<op_core::PageTree, CoreError> {
+                MockDocumentEngine.tree(path, page_index, max_depth)
+            }
+            fn node(
+                &self,
+                path: &Path,
+                page_index: usize,
+                node_id: &str,
+            ) -> Result<op_core::NodeSummary, CoreError> {
+                MockDocumentEngine.node(path, page_index, node_id)
+            }
+            fn find(
+                &self,
+                path: &Path,
+                query: &str,
+                page_index: Option<usize>,
+            ) -> Result<Vec<op_core::LayerMatch>, CoreError> {
+                MockDocumentEngine.find(path, query, page_index)
+            }
+            fn query(
+                &self,
+                path: &Path,
+                selector: &str,
+                page_index: Option<usize>,
+            ) -> Result<Vec<op_core::LayerMatch>, CoreError> {
+                MockDocumentEngine.query(path, selector, page_index)
+            }
+            fn variables(&self, path: &Path) -> Result<op_core::VariablesSummary, CoreError> {
+                MockDocumentEngine.variables(path)
+            }
+            fn diff_files(
+                &self,
+                before: &Path,
+                after: &Path,
+                page_index: usize,
+            ) -> Result<op_core::DiffReport, CoreError> {
+                MockDocumentEngine.diff_files(before, after, page_index)
+            }
+            fn read_design_text(&self, path: &Path) -> Result<String, CoreError> {
+                match path.extension().and_then(|ext| ext.to_str()) {
+                    Some("pen" | "drawio" | "mmd") => std::fs::read_to_string(path)
+                        .map_err(|err| CoreError::NotFound(err.to_string())),
+                    _ => Err(CoreError::InvalidPatch(format!(
+                        "unsupported design text extension for {}",
+                        path.display()
+                    ))),
+                }
+            }
+        }
+
+        let base = temp_workspace("read-text-cap-err");
+        let workspace = base.join("ws");
+        let outside = base.join("outside");
+        let plugins_dir = base.join("plugins");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(workspace.join("design.mmd"), "flowchart LR\n  A-->B\n").unwrap();
+        std::fs::write(workspace.join("secret.txt"), "disallowed").unwrap();
+        std::fs::write(outside.join("escape.pen"), "{}").unwrap();
+
+        let patch_only_dir = plugins_dir.join("patchonly");
+        std::fs::create_dir_all(&patch_only_dir).unwrap();
+        std::fs::write(
+            patch_only_dir.join("plugin.lua"),
+            r#"
+            return {
+              name = "patchonly",
+              version = "0.1.0",
+              description = "Has only doc:patch capability",
+              capabilities = { "doc:patch" },
+              commands = {
+                read_try = {
+                  description = "Attempt read_text without doc:read",
+                  run = function() return op.read_text("design.mmd") end,
+                },
+                doc_read_try = {
+                  description = "Attempt op.doc.read_text without doc:read",
+                  run = function() return op.doc.read_text("design.mmd") end,
+                },
+              },
+            }
+            "#,
+        )
+        .unwrap();
+
+        let host = LuaPluginHost::discover(
+            &plugins_dir,
+            Arc::new(ReadTextProbeEngine),
+            SafeRoot::new(&workspace).unwrap(),
+            SandboxLimits::default(),
+        )
+        .unwrap();
+
+        let text = host
+            .eval_script(
+                r#"return { a = op.read_text("design.mmd"), b = op.doc.read_text("design.mmd") }"#,
+                json!(null),
+            )
+            .unwrap();
+        assert_eq!(text["a"], json!("flowchart LR\n  A-->B\n"));
+        assert_eq!(text["b"], json!("flowchart LR\n  A-->B\n"));
+
+        for cmd in ["read_try", "doc_read_try"] {
+            let err = host.run_command("patchonly", cmd, json!({})).unwrap_err();
+            assert!(
+                matches!(err, PluginError::SandboxViolation(_)),
+                "{cmd} must fail closed with only doc:patch, got {err:?}"
+            );
+        }
+
+        for script in [
+            r#"return op.read_text("../outside/escape.pen")"#,
+            r#"return op.doc.read_text("../outside/escape.pen")"#,
+        ] {
+            let err = host.eval_script(script, json!(null)).unwrap_err();
+            assert!(
+                matches!(err, PluginError::Core(CoreError::PathOutsideRoot(_))),
+                "expected PathOutsideRoot for `{script}`, got {err:?}"
+            );
+        }
+
+        let ext_err = host
+            .eval_script(r#"return op.read_text("secret.txt")"#, json!(null))
+            .unwrap_err();
+        assert!(
+            matches!(ext_err, PluginError::Core(CoreError::InvalidPatch(_))),
+            "expected CoreError::InvalidPatch propagation, got {ext_err:?}"
+        );
+
+        let missing_err = host
+            .eval_script(r#"return op.doc.read_text("missing.pen")"#, json!(null))
+            .unwrap_err();
+        assert!(
+            matches!(missing_err, PluginError::Core(CoreError::NotFound(_))),
+            "expected CoreError::NotFound propagation, got {missing_err:?}"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
