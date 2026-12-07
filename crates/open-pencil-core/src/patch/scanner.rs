@@ -62,12 +62,15 @@ fn find_field<'a>(
 
 fn field_msg_def(schema: &Schema, def_idx: usize, field_name: &str) -> Result<usize, CoreError> {
     let field = find_field(schema, def_idx, field_name)?;
-    usize::try_from(field.ty).map_err(|_| {
-        CoreError::InvalidPatch(format!(
-            "field `{field_name}` on `{}` is not a definition type",
-            schema.definitions[def_idx].name
-        ))
-    })
+    usize::try_from(field.ty)
+        .ok()
+        .filter(|&idx| idx < schema.definitions.len())
+        .ok_or_else(|| {
+            CoreError::InvalidPatch(format!(
+                "field `{field_name}` on `{}` is not a definition type",
+                schema.definitions[def_idx].name
+            ))
+        })
 }
 
 pub(crate) fn scan_top_message(
@@ -344,7 +347,8 @@ fn patch_single_record(
             PatchOp::SetSolidFill { color, .. } => {
                 validate_color(color)?;
                 let existing = find_scanned_field_bytes(schema, nc_def, &current, "fillPaints")?;
-                let patched_paints = patch_fill_paints(schema, nc_def, existing, *color)?;
+                let patched_paints =
+                    patch_solid_paint_array(schema, nc_def, "fillPaints", existing, *color)?;
                 replacements.push(("fillPaints".to_owned(), patched_paints));
                 "fillPaints[0].color"
             }
@@ -361,18 +365,14 @@ fn patch_single_record(
                 "variableDataValues.textValue"
             }
             PatchOp::SetVariableFloat { value, .. } => {
-                if !value.is_finite() {
-                    return Err(CoreError::InvalidPatch(format!(
-                        "variable float value must be finite, got {value}"
-                    )));
-                }
+                let finite = ensure_finite("variable float value", *value)?;
                 let existing =
                     find_scanned_field_bytes(schema, nc_def, &current, "variableDataValues")?;
                 let patched = patch_first_variable_value(
                     schema,
                     nc_def,
                     existing,
-                    VarPatchKind::Float(*value),
+                    VarPatchKind::Float(finite),
                 )?;
                 replacements.push(("variableDataValues".to_owned(), patched));
                 "variableDataValues.floatValue"
@@ -390,15 +390,181 @@ fn patch_single_record(
                 replacements.push(("variableDataValues".to_owned(), patched));
                 "variableDataValues.colorValue"
             }
-            PatchOp::SetBounds { .. }
-            | PatchOp::SetCornerRadius { .. }
-            | PatchOp::SetStroke { .. }
-            | PatchOp::SetAutoLayout { .. }
-            | PatchOp::SetTextStyle { .. }
-            | PatchOp::SetVariableBoolean { .. } => {
-                return Err(CoreError::NotImplemented(
-                    "extended Wave 7 PatchOp variants are scheduled for Wave 7B",
-                ));
+            PatchOp::SetBounds {
+                x,
+                y,
+                width,
+                height,
+                ..
+            } => {
+                if x.is_none() && y.is_none() && width.is_none() && height.is_none() {
+                    return Err(CoreError::InvalidPatch(
+                        "SetBounds requires at least one of x, y, width, height".to_owned(),
+                    ));
+                }
+                if width.is_some() || height.is_some() {
+                    let size_def = field_msg_def(schema, nc_def, "size")?;
+                    let existing = find_scanned_field_bytes(schema, nc_def, &current, "size")?;
+                    let mut size_fields = [("x", 0.0f32), ("y", 0.0f32)];
+                    if let Some(raw) = existing {
+                        decode_float_struct_or_msg(schema, size_def, raw, &mut size_fields)?;
+                    }
+                    if let Some(w) = width {
+                        size_fields[0].1 = ensure_non_negative("width", *w)?;
+                    }
+                    if let Some(h) = height {
+                        size_fields[1].1 = ensure_non_negative("height", *h)?;
+                    }
+                    let encoded =
+                        encode_float_struct_or_msg(schema, size_def, existing, &size_fields)?;
+                    replacements.push(("size".to_owned(), encoded));
+                }
+                if x.is_some() || y.is_some() {
+                    let transform_def = field_msg_def(schema, nc_def, "transform")?;
+                    let existing = find_scanned_field_bytes(schema, nc_def, &current, "transform")?;
+                    let mut matrix = [
+                        ("m00", 1.0f32),
+                        ("m01", 0.0f32),
+                        ("m02", 0.0f32),
+                        ("m10", 0.0f32),
+                        ("m11", 1.0f32),
+                        ("m12", 0.0f32),
+                    ];
+                    if let Some(raw) = existing {
+                        decode_float_struct_or_msg(schema, transform_def, raw, &mut matrix)?;
+                    }
+                    if let Some(nx) = x {
+                        matrix[2].1 = ensure_finite("x", *nx)?;
+                    }
+                    if let Some(ny) = y {
+                        matrix[5].1 = ensure_finite("y", *ny)?;
+                    }
+                    let encoded =
+                        encode_float_struct_or_msg(schema, transform_def, existing, &matrix)?;
+                    replacements.push(("transform".to_owned(), encoded));
+                }
+                "size/transform"
+            }
+            PatchOp::SetCornerRadius { radius, .. } => {
+                let r = ensure_non_negative("cornerRadius", *radius)?;
+                let _ = find_field(schema, nc_def, "cornerRadius")?;
+                let mut w = KiwiWriter::new();
+                w.write_float(r);
+                replacements.push(("cornerRadius".to_owned(), w.into_bytes()));
+                "cornerRadius"
+            }
+            PatchOp::SetStroke { color, weight, .. } => {
+                validate_color(color)?;
+                let existing = find_scanned_field_bytes(schema, nc_def, &current, "strokePaints")?;
+                let patched_paints =
+                    patch_solid_paint_array(schema, nc_def, "strokePaints", existing, *color)?;
+                replacements.push(("strokePaints".to_owned(), patched_paints));
+                if let Some(stroke_w) = weight {
+                    let valid_w = ensure_non_negative("strokeWeight", *stroke_w)?;
+                    let _ = find_field(schema, nc_def, "strokeWeight")?;
+                    let mut w = KiwiWriter::new();
+                    w.write_float(valid_w);
+                    replacements.push(("strokeWeight".to_owned(), w.into_bytes()));
+                }
+                "strokePaints[0]"
+            }
+            PatchOp::SetAutoLayout {
+                item_spacing,
+                padding_top,
+                padding_right,
+                padding_bottom,
+                padding_left,
+                ..
+            } => {
+                if item_spacing.is_none()
+                    && padding_top.is_none()
+                    && padding_right.is_none()
+                    && padding_bottom.is_none()
+                    && padding_left.is_none()
+                {
+                    return Err(CoreError::InvalidPatch(
+                        "SetAutoLayout requires at least one spacing or padding field".to_owned(),
+                    ));
+                }
+                if let Some(spacing) = item_spacing {
+                    push_float_replacement(
+                        schema,
+                        nc_def,
+                        "stackSpacing",
+                        ensure_finite("item_spacing", *spacing)?,
+                        &mut replacements,
+                    )?;
+                }
+                for (label, value, kiwi_field) in [
+                    ("padding_left", *padding_left, "stackHorizontalPadding"),
+                    ("padding_top", *padding_top, "stackVerticalPadding"),
+                    ("padding_right", *padding_right, "stackPaddingRight"),
+                    ("padding_bottom", *padding_bottom, "stackPaddingBottom"),
+                ] {
+                    if let Some(pad) = value {
+                        push_float_replacement(
+                            schema,
+                            nc_def,
+                            kiwi_field,
+                            ensure_non_negative(label, pad)?,
+                            &mut replacements,
+                        )?;
+                    }
+                }
+                "stackSpacing/stackPadding"
+            }
+            PatchOp::SetTextStyle {
+                font_size,
+                line_height,
+                letter_spacing,
+                ..
+            } => {
+                if font_size.is_none() && line_height.is_none() && letter_spacing.is_none() {
+                    return Err(CoreError::InvalidPatch(
+                        "SetTextStyle requires at least one of font_size, line_height, letter_spacing"
+                            .to_owned(),
+                    ));
+                }
+                if let Some(fs) = font_size {
+                    let valid_fs = ensure_finite("font_size", *fs)?;
+                    if valid_fs <= 0.0 {
+                        return Err(CoreError::InvalidPatch(format!(
+                            "`font_size` must be > 0.0, got {valid_fs}"
+                        )));
+                    }
+                    push_float_replacement(
+                        schema,
+                        nc_def,
+                        "fontSize",
+                        valid_fs,
+                        &mut replacements,
+                    )?;
+                }
+                if let Some(lh) = line_height {
+                    let valid_lh = ensure_non_negative("line_height", *lh)?;
+                    let encoded =
+                        patch_number_field(schema, nc_def, &current, "lineHeight", valid_lh)?;
+                    replacements.push(("lineHeight".to_owned(), encoded));
+                }
+                if let Some(ls) = letter_spacing {
+                    let valid_ls = ensure_finite("letter_spacing", *ls)?;
+                    let encoded =
+                        patch_number_field(schema, nc_def, &current, "letterSpacing", valid_ls)?;
+                    replacements.push(("letterSpacing".to_owned(), encoded));
+                }
+                "textData.style"
+            }
+            PatchOp::SetVariableBoolean { value, .. } => {
+                let existing =
+                    find_scanned_field_bytes(schema, nc_def, &current, "variableDataValues")?;
+                let patched = patch_first_variable_value(
+                    schema,
+                    nc_def,
+                    existing,
+                    VarPatchKind::Boolean(*value),
+                )?;
+                replacements.push(("variableDataValues".to_owned(), patched));
+                "variableDataValues.boolValue"
             }
         };
 
@@ -423,6 +589,224 @@ fn find_scanned_field_bytes<'a>(
         .into_iter()
         .find(|item| item.name == field_name)
         .map(|item| &raw[item.value_range]))
+}
+
+fn ensure_finite(label: &str, value: f32) -> Result<f32, CoreError> {
+    if !value.is_finite() {
+        return Err(CoreError::InvalidPatch(format!(
+            "`{label}` must be finite, got {value}"
+        )));
+    }
+    Ok(value)
+}
+
+fn ensure_non_negative(label: &str, value: f32) -> Result<f32, CoreError> {
+    ensure_finite(label, value)?;
+    if value < 0.0 {
+        return Err(CoreError::InvalidPatch(format!(
+            "`{label}` must be non-negative, got {value}"
+        )));
+    }
+    Ok(value)
+}
+
+fn push_float_replacement(
+    schema: &Schema,
+    def_idx: usize,
+    field_name: &str,
+    value: f32,
+    replacements: &mut Vec<(String, Vec<u8>)>,
+) -> Result<(), CoreError> {
+    let _ = find_field(schema, def_idx, field_name)?;
+    let mut w = KiwiWriter::new();
+    w.write_float(value);
+    replacements.push((field_name.to_owned(), w.into_bytes()));
+    Ok(())
+}
+
+fn decode_float_struct_or_msg(
+    schema: &Schema,
+    def_idx: usize,
+    raw: &[u8],
+    fields: &mut [(&str, f32)],
+) -> Result<(), CoreError> {
+    let def = &schema.definitions[def_idx];
+    match def.kind {
+        DefinitionKind::Struct => {
+            let mut reader = Reader::new(raw);
+            for field in &def.fields {
+                let value = reader
+                    .float()
+                    .map_err(|_| open_pencil_fig::Error::Message)?;
+                let Some((_, slot)) = fields.iter_mut().find(|(name, _)| *name == field.name)
+                else {
+                    return Err(CoreError::InvalidPatch(format!(
+                        "unexpected field `{}` in `{}` struct",
+                        field.name, def.name
+                    )));
+                };
+                *slot = value;
+            }
+            Ok(())
+        }
+        DefinitionKind::Message => {
+            for item in scan_message_fields(schema, def_idx, raw)? {
+                if let Some((_, slot)) = fields.iter_mut().find(|(name, _)| *name == item.name) {
+                    let mut reader = Reader::new(&raw[item.value_range]);
+                    *slot = reader
+                        .float()
+                        .map_err(|_| open_pencil_fig::Error::Message)?;
+                }
+            }
+            Ok(())
+        }
+        DefinitionKind::Enum => Err(CoreError::InvalidPatch(format!(
+            "`{}` definition is unexpectedly an enum",
+            def.name
+        ))),
+    }
+}
+
+fn encode_float_struct_or_msg(
+    schema: &Schema,
+    def_idx: usize,
+    existing: Option<&[u8]>,
+    fields: &[(&str, f32)],
+) -> Result<Vec<u8>, CoreError> {
+    let def = &schema.definitions[def_idx];
+    for (name, _) in fields {
+        let _ = find_field(schema, def_idx, name)?;
+    }
+
+    match def.kind {
+        DefinitionKind::Struct => {
+            let mut writer = KiwiWriter::new();
+            for field in &def.fields {
+                let Some((_, val)) = fields.iter().find(|(name, _)| *name == field.name) else {
+                    return Err(CoreError::InvalidPatch(format!(
+                        "unexpected field `{}` in `{}` struct",
+                        field.name, def.name
+                    )));
+                };
+                writer.write_float(*val);
+            }
+            Ok(writer.into_bytes())
+        }
+        DefinitionKind::Message => {
+            let mut replacements = Vec::with_capacity(fields.len());
+            for &(name, val) in fields {
+                let mut w = KiwiWriter::new();
+                w.write_float(val);
+                replacements.push((name.to_owned(), w.into_bytes()));
+            }
+            rewrite_message_fields(schema, def_idx, existing, replacements)
+        }
+        DefinitionKind::Enum => Err(CoreError::InvalidPatch(format!(
+            "`{}` definition is unexpectedly an enum",
+            def.name
+        ))),
+    }
+}
+
+fn patch_number_field(
+    schema: &Schema,
+    nc_def: usize,
+    current: &[u8],
+    field_name: &str,
+    new_value: f32,
+) -> Result<Vec<u8>, CoreError> {
+    let num_def = field_msg_def(schema, nc_def, field_name)?;
+    let _ = find_field(schema, num_def, "value")?;
+    let units_enum = field_msg_def(schema, num_def, "units")?;
+    let mut units = schema
+        .enum_value(Some(units_enum), "PIXELS")
+        .ok_or_else(|| {
+            CoreError::InvalidPatch("schema NumberUnits enum missing `PIXELS`".to_owned())
+        })?;
+
+    let existing = find_scanned_field_bytes(schema, nc_def, current, field_name)?;
+    let def = &schema.definitions[num_def];
+    if let Some(raw) = existing {
+        match def.kind {
+            DefinitionKind::Struct => {
+                let mut reader = Reader::new(raw);
+                for field in &def.fields {
+                    match field.name.as_str() {
+                        "value" => {
+                            let _ = reader
+                                .float()
+                                .map_err(|_| open_pencil_fig::Error::Message)?;
+                        }
+                        "units" => {
+                            units = reader
+                                .varuint()
+                                .map_err(|_| open_pencil_fig::Error::Message)?;
+                        }
+                        other => {
+                            return Err(CoreError::InvalidPatch(format!(
+                                "unexpected field `{other}` in `{}` struct",
+                                def.name
+                            )));
+                        }
+                    }
+                }
+            }
+            DefinitionKind::Message => {
+                for item in scan_message_fields(schema, num_def, raw)? {
+                    if item.name == "units" {
+                        let mut reader = Reader::new(&raw[item.value_range]);
+                        units = reader
+                            .varuint()
+                            .map_err(|_| open_pencil_fig::Error::Message)?;
+                    }
+                }
+            }
+            DefinitionKind::Enum => {
+                return Err(CoreError::InvalidPatch(format!(
+                    "`{}` definition is unexpectedly an enum",
+                    def.name
+                )));
+            }
+        }
+    }
+
+    match def.kind {
+        DefinitionKind::Struct => {
+            let mut writer = KiwiWriter::new();
+            for field in &def.fields {
+                match field.name.as_str() {
+                    "value" => writer.write_float(new_value),
+                    "units" => writer.write_varuint(units),
+                    other => {
+                        return Err(CoreError::InvalidPatch(format!(
+                            "unexpected field `{other}` in `{}` struct",
+                            def.name
+                        )));
+                    }
+                }
+            }
+            Ok(writer.into_bytes())
+        }
+        DefinitionKind::Message => {
+            let mut val_w = KiwiWriter::new();
+            val_w.write_float(new_value);
+            let mut units_w = KiwiWriter::new();
+            units_w.write_varuint(units);
+            rewrite_message_fields(
+                schema,
+                num_def,
+                existing,
+                vec![
+                    ("value".to_owned(), val_w.into_bytes()),
+                    ("units".to_owned(), units_w.into_bytes()),
+                ],
+            )
+        }
+        DefinitionKind::Enum => Err(CoreError::InvalidPatch(format!(
+            "`{}` definition is unexpectedly an enum",
+            def.name
+        ))),
+    }
 }
 
 fn validate_color(color: &RgbaColor) -> Result<(), CoreError> {
@@ -483,13 +867,14 @@ fn encode_color(schema: &Schema, def_idx: usize, color: RgbaColor) -> Result<Vec
     Ok(writer.into_bytes())
 }
 
-fn patch_fill_paints(
+fn patch_solid_paint_array(
     schema: &Schema,
     nc_def: usize,
+    field_name: &str,
     existing: Option<&[u8]>,
     color: RgbaColor,
 ) -> Result<Vec<u8>, CoreError> {
-    let paint_def = field_msg_def(schema, nc_def, "fillPaints")?;
+    let paint_def = field_msg_def(schema, nc_def, field_name)?;
     let color_def = field_msg_def(schema, paint_def, "color")?;
     let paint_type_enum = field_msg_def(schema, paint_def, "type")?;
     let solid_id = schema
@@ -531,7 +916,7 @@ fn patch_fill_paints(
                 ],
             )?;
             out.write_varuint(u32::try_from(count).map_err(|_| {
-                CoreError::InvalidPatch("fillPaints array length exceeds u32".to_owned())
+                CoreError::InvalidPatch(format!("{field_name} array length exceeds u32"))
             })?);
             out.write_bytes(&patched_first);
             out.write_bytes(tail_slice);
@@ -557,6 +942,7 @@ fn patch_fill_paints(
 
 #[derive(Clone, Copy)]
 enum VarPatchKind<'a> {
+    Boolean(bool),
     Text(&'a str),
     Float(f32),
     Color(RgbaColor),
@@ -607,6 +993,11 @@ fn patch_first_variable_value(
     let dt_enum = field_msg_def(schema, vdata_def, "dataType")?;
 
     let (any_field, any_bytes, expected_dt) = match patch {
+        VarPatchKind::Boolean(flag) => {
+            let mut w = KiwiWriter::new();
+            w.write_bool(flag);
+            ("boolValue", w.into_bytes(), "BOOLEAN")
+        }
         VarPatchKind::Text(text) => {
             let mut w = KiwiWriter::new();
             w.write_string(text);

@@ -10,17 +10,18 @@ use serde::Serialize;
 
 use crate::contract::{
     ComponentSummary, CoreError, DiffEntry, DiffReport, DocumentEngine, DocumentInfo, FontSummary,
-    LayerBindingSummary, LayerMatch, NodeDetail, NodeDiffReport, NodeSummary, PageSummary,
-    PageTree, ResolvedVariablesReport, SpecSummary, VariableCollectionSummary, VariableSummary,
-    VariablesSummary,
+    LayerBindingSummary, LayerMatch, NodeDescribe, NodeDetail, NodeDiffReport, NodeSummary,
+    PageSummary, PageTree, ResolvedVariablesReport, SketchDocumentSummary, SpecSummary,
+    VariableCollectionSummary, VariableSummary, VariablesSummary,
 };
 use crate::patch::{PatchOp, PatchReport, patch_fig_file};
 use crate::safe_root::SafeRoot;
 use crate::semantic::{
     diff_page_nodes, expand_page_nodes, extract_bindings, extract_components, extract_fonts,
-    extract_node_detail, extract_page_details, extract_resolved_variables, extract_specs,
-    read_design_text_file,
+    extract_node_ancestors, extract_node_describe, extract_node_detail, extract_page_details,
+    extract_resolved_variables, extract_specs, read_design_text_file,
 };
+use crate::sketch::inspect_sketch_file;
 
 /// Native `.fig` document engine backed by `open-pencil-fig` and `open-pencil-scene-graph`.
 #[derive(Debug, Clone)]
@@ -312,6 +313,30 @@ impl DocumentEngine for FigDocumentEngine {
 
     fn read_design_text(&self, path: &Path) -> Result<String, CoreError> {
         read_design_text_file(&self.safe_root, path)
+    }
+
+    fn ancestors(
+        &self,
+        path: &Path,
+        page_index: usize,
+        node_id: &str,
+    ) -> Result<Vec<NodeSummary>, CoreError> {
+        let doc = self.open_document(path)?;
+        extract_node_ancestors(&doc, page_index, node_id)
+    }
+
+    fn describe(
+        &self,
+        path: &Path,
+        page_index: usize,
+        node_id: &str,
+    ) -> Result<NodeDescribe, CoreError> {
+        let doc = self.open_document(path)?;
+        extract_node_describe(&doc, page_index, node_id)
+    }
+
+    fn sketch_inspect(&self, path: &Path) -> Result<SketchDocumentSummary, CoreError> {
+        inspect_sketch_file(&self.safe_root, path)
     }
 }
 
