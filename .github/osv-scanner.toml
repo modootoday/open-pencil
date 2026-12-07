@@ -1,0 +1,8 @@
+# Scoped OSV Scanner policy for static Cargo.lock scans.
+# Cargo records disabled optional dependencies in Cargo.lock; osv-scanner scans
+# Cargo.lock statically without pruning disabled Cargo features.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2025-0141"
+ignoreUntil = 2027-06-01
+reason = "bincode 2.0.1 is an uncompiled optional dependency of typed-index-collections 3.5.0 (via open-pencil-fig 0.3.0); cargo tree --target all --all-features confirms bincode is absent from the active build graph and cargo-deny advisories pass."

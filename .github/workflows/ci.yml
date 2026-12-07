@@ -124,9 +124,9 @@ jobs:
         run: |
           set -euo pipefail
           if osv-scanner scan source --help >/dev/null 2>&1; then
-            osv-scanner scan source -L Cargo.lock
+            osv-scanner scan source --config .github/osv-scanner.toml -L Cargo.lock
           else
-            osv-scanner -L Cargo.lock
+            osv-scanner --config .github/osv-scanner.toml -L Cargo.lock
           fi
 
       - name: Generate CycloneDX 1.5 SBOM
