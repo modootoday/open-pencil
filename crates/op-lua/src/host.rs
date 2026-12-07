@@ -9,7 +9,7 @@ use op_core::{DocumentEngine, SafeRoot};
 use crate::contract::{
     PluginCommandSpec, PluginError, PluginHostApi, PluginMeta, PluginToolSpec, SandboxLimits,
 };
-use crate::sandbox::{create_sandboxed_vm, json_to_lua, lua_to_json, map_lua_error};
+use crate::sandbox::{SandboxGuard, create_sandboxed_vm, json_to_lua, lua_to_json, map_lua_error};
 
 #[derive(Debug, Clone)]
 struct RegisteredPlugin {
@@ -103,7 +103,7 @@ impl LuaPluginHost {
         })
     }
 
-    fn create_vm(&self) -> Result<Lua, PluginError> {
+    fn create_vm(&self) -> Result<(Lua, SandboxGuard), PluginError> {
         create_sandboxed_vm(&self.engine, &self.safe_root, self.limits)
     }
 
@@ -159,14 +159,16 @@ impl PluginHostApi for LuaPluginHost {
             });
         }
 
-        let lua = self.create_vm()?;
+        let (lua, guard) = self.create_vm()?;
         let manifest = self.load_plugin_table(&lua, entry)?;
+        guard.check()?;
         let commands: Table = manifest.get("commands").map_err(map_lua_error)?;
         let cmd_table: Table = commands.get(command).map_err(map_lua_error)?;
         let run_fn: Function = cmd_table.get("run").map_err(map_lua_error)?;
 
         let lua_input = json_to_lua(&lua, &input)?;
         let result: Value = run_fn.call(lua_input).map_err(map_lua_error)?;
+        guard.check()?;
         lua_to_json(&lua, result)
     }
 
@@ -187,14 +189,16 @@ impl PluginHostApi for LuaPluginHost {
             })
             .ok_or_else(|| PluginError::ToolNotFound(full_name.to_owned()))?;
 
-        let lua = self.create_vm()?;
+        let (lua, guard) = self.create_vm()?;
         let manifest = self.load_plugin_table(&lua, entry)?;
+        guard.check()?;
         let tools: Table = manifest.get("tools").map_err(map_lua_error)?;
         let tool_table: Table = tools.get(tool_spec.tool.as_str()).map_err(map_lua_error)?;
         let run_fn: Function = tool_table.get("run").map_err(map_lua_error)?;
 
         let lua_args = json_to_lua(&lua, &args)?;
         let result: Value = run_fn.call(lua_args).map_err(map_lua_error)?;
+        guard.check()?;
         lua_to_json(&lua, result)
     }
 
@@ -203,7 +207,7 @@ impl PluginHostApi for LuaPluginHost {
         code: &str,
         input: serde_json::Value,
     ) -> Result<serde_json::Value, PluginError> {
-        let lua = self.create_vm()?;
+        let (lua, guard) = self.create_vm()?;
         let lua_input = json_to_lua(&lua, &input)?;
         lua.globals()
             .set("INPUT", lua_input)
@@ -213,6 +217,7 @@ impl PluginHostApi for LuaPluginHost {
             .set_name("@eval")
             .eval()
             .map_err(map_lua_error)?;
+        guard.check()?;
         lua_to_json(&lua, result)
     }
 }
@@ -224,12 +229,13 @@ fn parse_plugin_manifest(
     source: &str,
     chunk_name: &str,
 ) -> Result<PluginMeta, PluginError> {
-    let lua = create_sandboxed_vm(engine, safe_root, limits)?;
+    let (lua, guard) = create_sandboxed_vm(engine, safe_root, limits)?;
     let value: Value = lua
         .load(source)
         .set_name(chunk_name)
         .eval()
         .map_err(map_lua_error)?;
+    guard.check()?;
     let table = match value {
         Value::Table(t) => t,
         other => {
@@ -464,6 +470,8 @@ mod tests {
                     loadfile = loadfile == nil,
                     load = load == nil,
                     collectgarbage = collectgarbage == nil,
+                    print = print == nil,
+                    warn = warn == nil,
                 }
                 "#,
                 json!(null),
@@ -481,6 +489,8 @@ mod tests {
             "loadfile",
             "load",
             "collectgarbage",
+            "print",
+            "warn",
         ] {
             assert_eq!(result[key], json!(true), "{key} must be nil");
         }
@@ -494,17 +504,41 @@ mod tests {
 
         let mt_locked = host
             .eval_script(
-                "return { op_mt = getmetatable(op) == false, doc_mt = getmetatable(op.doc) == false }",
+                r#"
+                local _, pair_state = pairs(op)
+                local keys = {}
+                for k, _ in pairs(op) do
+                    keys[k] = true
+                end
+                return {
+                    op_mt = getmetatable(op) == false,
+                    doc_mt = getmetatable(op.doc) == false,
+                    pair_state_nil = pair_state == nil,
+                    has_formats = keys["formats"] == true,
+                }
+                "#,
                 json!(null),
             )
             .unwrap();
         assert_eq!(mt_locked["op_mt"], json!(true));
         assert_eq!(mt_locked["doc_mt"], json!(true));
+        assert_eq!(mt_locked["pair_state_nil"], json!(true));
+        assert_eq!(mt_locked["has_formats"], json!(true));
 
         let err_op_write = host
             .eval_script("op.formats = function() return {} end", json!(null))
             .unwrap_err();
         assert!(matches!(err_op_write, PluginError::Lua(_)));
+
+        let err_rawset = host
+            .eval_script(r#"rawset(op, "y", 2)"#, json!(null))
+            .unwrap_err();
+        assert!(matches!(err_rawset, PluginError::Lua(_)));
+
+        let err_doc_rawset = host
+            .eval_script(r#"rawset(op.doc, "y", 2)"#, json!(null))
+            .unwrap_err();
+        assert!(matches!(err_doc_rawset, PluginError::Lua(_)));
 
         let err_doc_write = host
             .eval_script("op.doc.open = nil", json!(null))
@@ -520,7 +554,7 @@ mod tests {
     }
 
     #[test]
-    fn infinite_loop_hits_sandbox_violation() {
+    fn infinite_loop_and_pcall_bypass_hit_sandbox_violation() {
         let root = temp_workspace("infinite-loop");
         let engine: Arc<dyn DocumentEngine> = Arc::new(MockDocumentEngine);
         let safe_root = SafeRoot::new(&root).unwrap();
@@ -529,13 +563,29 @@ mod tests {
             max_instructions: 2_000,
         };
         let host = LuaPluginHost::new(engine, safe_root, limits);
-        let err = host
-            .eval_script("while true do end", json!(null))
-            .unwrap_err();
-        assert!(
-            matches!(err, PluginError::SandboxViolation(_)),
-            "expected SandboxViolation, got {err:?}"
-        );
+
+        for script in [
+            "while true do end",
+            "pcall(function() while true do end end); return 'escaped'",
+            "while true do pcall(function() while true do end end) end",
+            "local function f() xpcall(f, f) end; xpcall(f, f)",
+        ] {
+            let err = host.eval_script(script, json!(null)).unwrap_err();
+            assert!(
+                matches!(err, PluginError::SandboxViolation(_)),
+                "expected SandboxViolation for `{script}`, got {err:?}"
+            );
+        }
+
+        let normal_pcall = host
+            .eval_script(
+                r#"local ok, err = pcall(function() error("boom") end); return { ok = ok, has_err = type(err) == "string" }"#,
+                json!(null),
+            )
+            .unwrap();
+        assert_eq!(normal_pcall["ok"], json!(false));
+        assert_eq!(normal_pcall["has_err"], json!(true));
+
         let _ = std::fs::remove_dir_all(&root);
     }
 

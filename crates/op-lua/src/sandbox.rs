@@ -2,15 +2,19 @@ use std::error::Error;
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use mlua::serde::SerializeOptions;
-use mlua::{HookTriggers, Lua, LuaOptions, LuaSerdeExt, StdLib, Table, Value, VmState};
+use mlua::{
+    Function, HookTriggers, Lua, LuaOptions, LuaSerdeExt, MetaMethod, MultiValue, RegistryKey,
+    StdLib, Table, UserData, UserDataMethods, Value, Variadic, VmState,
+};
 use op_core::{CoreError, DocumentEngine, SafeRoot};
 
 use crate::contract::{PluginError, SandboxLimits};
 
 const INSTRUCTION_STEP: u32 = 256;
+const MAX_PCALL_DEPTH: usize = 64;
 
 const BLOCKED_GLOBALS: &[&str] = &[
     "io",
@@ -23,6 +27,8 @@ const BLOCKED_GLOBALS: &[&str] = &[
     "loadfile",
     "load",
     "collectgarbage",
+    "print",
+    "warn",
 ];
 
 #[derive(Debug)]
@@ -36,11 +42,75 @@ impl fmt::Display for SandboxAbortError {
 
 impl Error for SandboxAbortError {}
 
+#[derive(Debug, Clone)]
+pub(crate) struct SandboxGuard {
+    aborted: Arc<AtomicBool>,
+    max_instructions: u64,
+}
+
+impl SandboxGuard {
+    pub(crate) fn check(&self) -> Result<(), PluginError> {
+        if self.aborted.load(Ordering::Relaxed) {
+            return Err(PluginError::SandboxViolation(format!(
+                "instruction limit exceeded ({})",
+                self.max_instructions
+            )));
+        }
+        Ok(())
+    }
+}
+
+struct ReadOnlyNamespace {
+    label: String,
+    backing: RegistryKey,
+}
+
+impl UserData for ReadOnlyNamespace {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_meta_method(MetaMethod::Index, |lua, this, key: Value| {
+            let table: Table = lua.registry_value(&this.backing)?;
+            table.get::<Value>(key)
+        });
+
+        methods.add_meta_method(
+            MetaMethod::NewIndex,
+            |_lua, this, (key, _val): (Value, Value)| -> mlua::Result<()> {
+                Err(mlua::Error::RuntimeError(format!(
+                    "attempt to mutate read-only `{}` bridge key ({})",
+                    this.label,
+                    key.type_name()
+                )))
+            },
+        );
+
+        methods.add_meta_method(MetaMethod::Pairs, |lua, this, ()| {
+            let table: Table = lua.registry_value(&this.backing)?;
+            let mut items: Vec<(RegistryKey, RegistryKey)> = Vec::new();
+            for pair in table.pairs::<Value, Value>() {
+                let (k, v) = pair?;
+                items.push((lua.create_registry_value(k)?, lua.create_registry_value(v)?));
+            }
+            let mut idx = 0usize;
+            let iter = lua.create_function_mut(move |lua, ()| {
+                if let Some((k_ref, v_ref)) = items.get(idx) {
+                    idx += 1;
+                    let k: Value = lua.registry_value(k_ref)?;
+                    let v: Value = lua.registry_value(v_ref)?;
+                    Ok(MultiValue::from_vec(vec![k, v]))
+                } else {
+                    Ok(MultiValue::new())
+                }
+            })?;
+            Ok((iter, Value::Nil, Value::Nil))
+        });
+    }
+}
+
 pub(crate) fn create_sandboxed_vm(
     engine: &Arc<dyn DocumentEngine>,
     safe_root: &SafeRoot,
     limits: SandboxLimits,
-) -> Result<Lua, PluginError> {
+) -> Result<(Lua, SandboxGuard), PluginError> {
     let lua = Lua::new_with(
         StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8,
         LuaOptions::default(),
@@ -56,13 +126,22 @@ pub(crate) fn create_sandboxed_vm(
         .map_err(map_lua_error)?;
 
     let executed = Arc::new(AtomicU64::new(0));
+    let aborted = Arc::new(AtomicBool::new(false));
     let max_instructions = limits.max_instructions;
+
+    let hook_aborted = Arc::clone(&aborted);
     lua.set_hook(
         HookTriggers::new().every_nth_instruction(INSTRUCTION_STEP),
         move |_lua, _debug| {
+            if hook_aborted.load(Ordering::Relaxed) {
+                return Err(mlua::Error::external(SandboxAbortError(format!(
+                    "instruction limit exceeded ({max_instructions})"
+                ))));
+            }
             let total = executed.fetch_add(u64::from(INSTRUCTION_STEP), Ordering::Relaxed)
                 + u64::from(INSTRUCTION_STEP);
             if total > max_instructions {
+                hook_aborted.store(true, Ordering::Relaxed);
                 return Err(mlua::Error::external(SandboxAbortError(format!(
                     "instruction limit exceeded ({max_instructions})"
                 ))));
@@ -72,8 +151,168 @@ pub(crate) fn create_sandboxed_vm(
     )
     .map_err(map_lua_error)?;
 
+    register_hardened_pcall(&lua, &aborted, max_instructions)?;
     register_op_bridge(&lua, engine, safe_root)?;
-    Ok(lua)
+
+    Ok((
+        lua,
+        SandboxGuard {
+            aborted,
+            max_instructions,
+        },
+    ))
+}
+
+struct DepthGuard(Arc<AtomicUsize>);
+
+impl Drop for DepthGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn is_sandbox_fatal(err: &mlua::Error) -> bool {
+    matches!(
+        inspect_lua_error(err),
+        Some(PluginError::SandboxViolation(_))
+    )
+}
+
+fn format_lua_err_value(lua: &Lua, err: &mlua::Error) -> Value {
+    let msg = err.to_string();
+    lua.create_string(&msg)
+        .map(Value::String)
+        .unwrap_or(Value::Nil)
+}
+
+fn register_hardened_pcall(
+    lua: &Lua,
+    aborted: &Arc<AtomicBool>,
+    max_instructions: u64,
+) -> Result<(), PluginError> {
+    let pcall_depth = Arc::new(AtomicUsize::new(0));
+
+    let pcall_aborted = Arc::clone(aborted);
+    let pcall_depth_ref = Arc::clone(&pcall_depth);
+    let hardened_pcall = lua
+        .create_function(
+            move |lua, (func, args): (Function, Variadic<Value>)| -> mlua::Result<MultiValue> {
+                if pcall_aborted.load(Ordering::Relaxed) {
+                    return Err(mlua::Error::external(SandboxAbortError(format!(
+                        "instruction limit exceeded ({max_instructions})"
+                    ))));
+                }
+                let prev_depth = pcall_depth_ref.fetch_add(1, Ordering::Relaxed);
+                let _guard = DepthGuard(Arc::clone(&pcall_depth_ref));
+                if prev_depth >= MAX_PCALL_DEPTH {
+                    pcall_aborted.store(true, Ordering::Relaxed);
+                    return Err(mlua::Error::external(SandboxAbortError(format!(
+                        "protected call recursion limit exceeded ({MAX_PCALL_DEPTH})"
+                    ))));
+                }
+
+                match func.call::<MultiValue>(args) {
+                    Ok(results) => {
+                        if pcall_aborted.load(Ordering::Relaxed) {
+                            return Err(mlua::Error::external(SandboxAbortError(format!(
+                                "instruction limit exceeded ({max_instructions})"
+                            ))));
+                        }
+                        let mut out = Vec::with_capacity(results.len() + 1);
+                        out.push(Value::Boolean(true));
+                        out.extend(results);
+                        Ok(MultiValue::from_vec(out))
+                    }
+                    Err(err) => {
+                        if pcall_aborted.load(Ordering::Relaxed) || is_sandbox_fatal(&err) {
+                            pcall_aborted.store(true, Ordering::Relaxed);
+                            return Err(err);
+                        }
+                        Ok(MultiValue::from_vec(vec![
+                            Value::Boolean(false),
+                            format_lua_err_value(lua, &err),
+                        ]))
+                    }
+                }
+            },
+        )
+        .map_err(map_lua_error)?;
+
+    let xpcall_aborted = Arc::clone(aborted);
+    let xpcall_depth_ref = Arc::clone(&pcall_depth);
+    let hardened_xpcall = lua
+        .create_function(
+            move |lua,
+                  (func, msgh, args): (Function, Function, Variadic<Value>)|
+                  -> mlua::Result<MultiValue> {
+                if xpcall_aborted.load(Ordering::Relaxed) {
+                    return Err(mlua::Error::external(SandboxAbortError(format!(
+                        "instruction limit exceeded ({max_instructions})"
+                    ))));
+                }
+                let prev_depth = xpcall_depth_ref.fetch_add(1, Ordering::Relaxed);
+                let _guard = DepthGuard(Arc::clone(&xpcall_depth_ref));
+                if prev_depth >= MAX_PCALL_DEPTH {
+                    xpcall_aborted.store(true, Ordering::Relaxed);
+                    return Err(mlua::Error::external(SandboxAbortError(format!(
+                        "protected call recursion limit exceeded ({MAX_PCALL_DEPTH})"
+                    ))));
+                }
+
+                match func.call::<MultiValue>(args) {
+                    Ok(results) => {
+                        if xpcall_aborted.load(Ordering::Relaxed) {
+                            return Err(mlua::Error::external(SandboxAbortError(format!(
+                                "instruction limit exceeded ({max_instructions})"
+                            ))));
+                        }
+                        let mut out = Vec::with_capacity(results.len() + 1);
+                        out.push(Value::Boolean(true));
+                        out.extend(results);
+                        Ok(MultiValue::from_vec(out))
+                    }
+                    Err(err) => {
+                        if xpcall_aborted.load(Ordering::Relaxed) || is_sandbox_fatal(&err) {
+                            xpcall_aborted.store(true, Ordering::Relaxed);
+                            return Err(err);
+                        }
+                        let err_val = format_lua_err_value(lua, &err);
+                        match msgh.call::<Value>(err_val) {
+                            Ok(handled) => {
+                                if xpcall_aborted.load(Ordering::Relaxed) {
+                                    return Err(mlua::Error::external(SandboxAbortError(format!(
+                                        "instruction limit exceeded ({max_instructions})"
+                                    ))));
+                                }
+                                Ok(MultiValue::from_vec(vec![Value::Boolean(false), handled]))
+                            }
+                            Err(handler_err) => {
+                                if xpcall_aborted.load(Ordering::Relaxed)
+                                    || is_sandbox_fatal(&handler_err)
+                                {
+                                    xpcall_aborted.store(true, Ordering::Relaxed);
+                                    return Err(handler_err);
+                                }
+                                Ok(MultiValue::from_vec(vec![
+                                    Value::Boolean(false),
+                                    format_lua_err_value(lua, &handler_err),
+                                ]))
+                            }
+                        }
+                    }
+                }
+            },
+        )
+        .map_err(map_lua_error)?;
+
+    let globals = lua.globals();
+    globals
+        .set("pcall", hardened_pcall)
+        .map_err(map_lua_error)?;
+    globals
+        .set("xpcall", hardened_xpcall)
+        .map_err(map_lua_error)?;
+    Ok(())
 }
 
 pub(crate) fn json_to_lua(lua: &Lua, value: &serde_json::Value) -> Result<Value, PluginError> {
@@ -160,35 +399,15 @@ fn serialize_result<T: serde::Serialize>(
     lua.to_value(&val)
 }
 
-fn wrap_readonly_table(lua: &Lua, backing: Table, label: &str) -> Result<Table, PluginError> {
-    let proxy = lua.create_table().map_err(map_lua_error)?;
-    let mt = lua.create_table().map_err(map_lua_error)?;
-    mt.set("__metatable", false).map_err(map_lua_error)?;
-    mt.set("__index", backing.clone()).map_err(map_lua_error)?;
-
-    let table_name = label.to_owned();
-    let newindex = lua
-        .create_function(
-            move |_, (_tbl, key, _val): (Value, Value, Value)| -> mlua::Result<()> {
-                Err(mlua::Error::RuntimeError(format!(
-                    "attempt to mutate read-only `{table_name}` bridge key ({})",
-                    key.type_name()
-                )))
-            },
-        )
-        .map_err(map_lua_error)?;
-    mt.set("__newindex", newindex).map_err(map_lua_error)?;
-
-    let pairs_fn = lua
-        .create_function(move |lua, _tbl: Value| {
-            let iter: mlua::Function = lua.globals().get("pairs")?;
-            iter.call::<mlua::MultiValue>(backing.clone())
+fn wrap_readonly_namespace(lua: &Lua, backing: Table, label: &str) -> Result<Value, PluginError> {
+    let key = lua.create_registry_value(backing).map_err(map_lua_error)?;
+    let ud = lua
+        .create_userdata(ReadOnlyNamespace {
+            label: label.to_owned(),
+            backing: key,
         })
         .map_err(map_lua_error)?;
-    mt.set("__pairs", pairs_fn).map_err(map_lua_error)?;
-
-    proxy.set_metatable(Some(mt)).map_err(map_lua_error)?;
-    Ok(proxy)
+    Ok(Value::UserData(ud))
 }
 
 struct BridgeHandlers {
@@ -336,9 +555,9 @@ fn register_op_bridge(
         variables: variables_fn,
     };
     attach_bridge_handlers(&op, &doc, &handlers)?;
-    let readonly_doc = wrap_readonly_table(lua, doc, "op.doc")?;
+    let readonly_doc = wrap_readonly_namespace(lua, doc, "op.doc")?;
     op.set("doc", readonly_doc).map_err(map_lua_error)?;
-    let readonly_op = wrap_readonly_table(lua, op, "op")?;
+    let readonly_op = wrap_readonly_namespace(lua, op, "op")?;
 
     lua.globals()
         .set("op", readonly_op)
