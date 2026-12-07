@@ -12,6 +12,7 @@ use crate::contract::{
     CoreError, DiffEntry, DiffReport, DocumentEngine, DocumentInfo, LayerMatch, NodeSummary,
     PageSummary, PageTree, VariableCollectionSummary, VariableSummary, VariablesSummary,
 };
+use crate::patch::{PatchOp, PatchReport, patch_fig_file};
 use crate::safe_root::SafeRoot;
 
 /// Native `.fig` document engine backed by `open-pencil-fig` and `open-pencil-scene-graph`.
@@ -226,6 +227,16 @@ impl DocumentEngine for FigDocumentEngine {
             page_index,
             entries,
         })
+    }
+
+    fn patch_file(
+        &self,
+        path: &Path,
+        output: Option<&Path>,
+        ops: &[PatchOp],
+        dry_run: bool,
+    ) -> Result<PatchReport, CoreError> {
+        patch_fig_file(&self.safe_root, path, output, ops, dry_run)
     }
 }
 

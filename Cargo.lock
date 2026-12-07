@@ -313,8 +313,10 @@ dependencies = [
 name = "op-core"
 version = "0.1.0"
 dependencies = [
+ "miniz_oxide",
  "open-pencil-fig",
  "open-pencil-scene-graph",
+ "rawzip",
  "serde",
  "serde_json",
  "thiserror",

@@ -20,7 +20,7 @@ Version 0.1.0. Target architecture on `modootoday/main` replacing the 67-workspa
 ### 1. Core vs Plugin Split
 
 1. **Rust Core owns performance, binary fidelity, security, and protocols**:
-   - `.fig` / `.jam` / `.deck` archive & Kiwi decoding (`open-pencil-fig = "0.3.0"`).
+   - `.fig` / `.jam` / `.deck` archive & Kiwi decoding (`open-pencil-fig = "0.3.0"`) plus schema-driven lossless incremental record patching (`writable: true`).
    - Variable collections, modes, aliases, formulas, and layer bindings (`open-pencil-scene-graph = "0.2.0"`).
    - Canonical scene IR queries, path selectors, deterministic structural diffing, and `SafeRoot` symlink-safe containment.
    - Native stdio JSON-RPC 2.0 (and optional loopback HTTP/Unix socket) MCP transport and `clap` CLI binary.

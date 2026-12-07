@@ -2,10 +2,10 @@ use std::fmt::Write as _;
 
 use op_core::{
     DiffReport, DocumentInfo, FormatInfo, LayerMatch, NodeSummary, PageSummary, PageTree,
-    VariablesSummary,
+    PatchReport, VariablesSummary,
 };
 use op_lua::PluginMeta;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::error::CliError;
 
@@ -172,4 +172,71 @@ pub(crate) fn format_plugins(plugins: &[PluginMeta]) -> String {
 
 pub(crate) fn format_json_value(value: &serde_json::Value) -> Result<String, CliError> {
     Ok(serde_json::to_string_pretty(value)?)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct LintIssue {
+    pub(crate) rule: String,
+    pub(crate) severity: String,
+    pub(crate) page_index: usize,
+    pub(crate) page_name: String,
+    pub(crate) node_id: Option<String>,
+    pub(crate) node_name: String,
+    pub(crate) message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct LintCommandReport {
+    pub(crate) file: String,
+    pub(crate) max_depth: usize,
+    pub(crate) pages_checked: usize,
+    pub(crate) issue_count: usize,
+    pub(crate) issues: Vec<LintIssue>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) patch: Option<PatchReport>,
+}
+
+pub(crate) fn format_patch(report: &PatchReport) -> String {
+    let mode = if report.wrote {
+        "wrote"
+    } else if report.dry_run {
+        "dry-run"
+    } else {
+        "noop"
+    };
+    let mut out = format!(
+        "Patch ({mode}): {} -> {} ({} change(s), {} -> {} bytes)",
+        report.input_path,
+        report.output_path,
+        report.changed_count,
+        report.input_bytes,
+        report.output_bytes
+    );
+    for change in &report.changes {
+        let _ = write!(out, "\n  {} [{}]", change.node_id, change.field);
+    }
+    out
+}
+
+pub(crate) fn format_lint(report: &LintCommandReport) -> String {
+    let mut out = format!(
+        "Lint {} ({} page(s), {} issue(s), max_depth={})",
+        report.file, report.pages_checked, report.issue_count, report.max_depth
+    );
+    if report.issues.is_empty() {
+        let _ = write!(out, "\n  (no issues)");
+    } else {
+        for issue in &report.issues {
+            let node = issue.node_id.as_deref().unwrap_or("-");
+            let _ = write!(
+                out,
+                "\n  [{}] {} ({}) page={} node={}: {}",
+                issue.severity, issue.rule, issue.node_name, issue.page_index, node, issue.message
+            );
+        }
+    }
+    if let Some(patch) = &report.patch {
+        let _ = write!(out, "\n{}", format_patch(patch));
+    }
+    out
 }

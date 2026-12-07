@@ -1,12 +1,15 @@
 pub mod error;
 mod format;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
-use op_core::{DocumentEngine, FigDocumentEngine, MockDocumentEngine, SafeRoot};
+use op_core::{
+    CoreError, DocumentEngine, FigDocumentEngine, MockDocumentEngine, PatchOp, RgbaColor, SafeRoot,
+};
 use op_lua::{LuaPluginHost, MockPluginHost, PluginHostApi, SandboxLimits};
 
 pub use error::CliError;
@@ -107,6 +110,55 @@ pub enum Command {
         /// Zero-based page index
         #[arg(long, default_value_t = 0)]
         page: usize,
+    },
+    /// Losslessly patch fields inside a .fig document
+    Patch {
+        /// Path to the .fig document
+        file: PathBuf,
+        /// Optional output path (defaults to in-place target when --write is set)
+        #[arg(long)]
+        output: Option<PathBuf>,
+        /// Rename node operations (`<node_id>=<new_name>`)
+        #[arg(long = "rename")]
+        renames: Vec<String>,
+        /// Text override operations (`<node_id>=<characters>`)
+        #[arg(long = "set-text")]
+        set_texts: Vec<String>,
+        /// Visibility override operations (`<node_id>=<true|false>`)
+        #[arg(long = "set-visible")]
+        set_visibles: Vec<String>,
+        /// Opacity override operations (`<node_id>=<0.0..1.0>`)
+        #[arg(long = "set-opacity")]
+        set_opacities: Vec<String>,
+        /// Solid fill color operations (`<node_id>=<#RRGGBB|#RRGGBBAA>`)
+        #[arg(long = "set-fill")]
+        set_fills: Vec<String>,
+        /// JSON array of raw PatchOp objects
+        #[arg(long)]
+        ops_json: Option<String>,
+        /// Write patched .fig output to disk (defaults to dry-run)
+        #[arg(long)]
+        write: bool,
+    },
+    /// Run Lua lint rules on a document and optionally generate or write fixes
+    Lint {
+        /// Path to the .fig document
+        file: PathBuf,
+        /// Optional zero-based page index filter
+        #[arg(long)]
+        page: Option<usize>,
+        /// Maximum allowed layer depth
+        #[arg(long)]
+        max_depth: Option<usize>,
+        /// Generate auto-fix rename patches for unnamed and duplicate layers
+        #[arg(long)]
+        fix: bool,
+        /// Write fixed .fig output to disk (defaults to dry-run)
+        #[arg(long)]
+        write: bool,
+        /// Optional output path for fixed .fig file
+        #[arg(long)]
+        output: Option<PathBuf>,
     },
     /// Manage and invoke Lua 5.4 plugins
     Plugin {
@@ -217,6 +269,80 @@ pub fn execute_with<D: DocumentEngine, P: PluginHostApi>(
             let report = engine.diff_files(&before_path, &after_path, *page)?;
             format::render_output(cli.json, &report, format::format_diff)
         }
+        Command::Patch {
+            file,
+            output,
+            renames,
+            set_texts,
+            set_visibles,
+            set_opacities,
+            set_fills,
+            ops_json,
+            write,
+        } => {
+            let safe_root = SafeRoot::new(&cli.root)?;
+            let input_path = safe_root.resolve(file)?;
+            let output_path = output
+                .as_ref()
+                .map(|out| safe_root.resolve(out))
+                .transpose()?;
+            let ops = build_patch_ops(
+                renames,
+                set_texts,
+                set_visibles,
+                set_opacities,
+                set_fills,
+                ops_json.as_deref(),
+            )?;
+            let report = engine.patch_file(&input_path, output_path.as_deref(), &ops, !*write)?;
+            format::render_output(cli.json, &report, format::format_patch)
+        }
+        Command::Lint {
+            file,
+            page,
+            max_depth,
+            fix,
+            write,
+            output,
+        } => {
+            let safe_root = SafeRoot::new(&cli.root)?;
+            let input_path = safe_root.resolve(file)?;
+            let output_path = output
+                .as_ref()
+                .map(|out| safe_root.resolve(out))
+                .transpose()?;
+            let rel_for_lua = input_path
+                .strip_prefix(safe_root.root())
+                .unwrap_or(&input_path)
+                .to_string_lossy()
+                .replace('\\', "/");
+
+            let mut lint_input = serde_json::Map::new();
+            lint_input.insert("file".to_owned(), serde_json::Value::String(rel_for_lua));
+            if let Some(p) = page {
+                lint_input.insert("page".to_owned(), serde_json::json!(*p));
+            }
+            if let Some(d) = max_depth {
+                lint_input.insert("max_depth".to_owned(), serde_json::json!(*d));
+            }
+            let raw =
+                plugins.run_command("lint", "check", serde_json::Value::Object(lint_input))?;
+            let mut report: format::LintCommandReport = serde_json::from_value(raw)?;
+
+            if *fix {
+                let fix_ops = build_lint_fix_ops(engine, &input_path, &report.issues)?;
+                if !fix_ops.is_empty() {
+                    let patch_report = engine.patch_file(
+                        &input_path,
+                        output_path.as_deref(),
+                        &fix_ops,
+                        !*write,
+                    )?;
+                    report.patch = Some(patch_report);
+                }
+            }
+            format::render_output(cli.json, &report, format::format_lint)
+        }
         Command::Plugin { action } => execute_plugin(cli.json, action, plugins),
         Command::Mcp => Err(CliError::McpStdioRequired),
     }
@@ -320,6 +446,130 @@ pub fn run_mcp_stdio<D: DocumentEngine, P: PluginHostApi>(
 fn resolve_under_root(root: &Path, candidate: &Path) -> Result<PathBuf, CliError> {
     let safe_root = SafeRoot::new(root)?;
     Ok(safe_root.resolve(candidate)?)
+}
+
+fn split_kv_arg(raw: &str, flag: &str) -> Result<(String, String), CliError> {
+    let Some((id, value)) = raw.split_once('=') else {
+        return Err(CliError::Core(CoreError::InvalidPatch(format!(
+            "invalid {flag} value `{raw}` (expected NODE_ID=VALUE)"
+        ))));
+    };
+    if id.trim().is_empty() {
+        return Err(CliError::Core(CoreError::InvalidPatch(format!(
+            "empty node id in {flag} `{raw}`"
+        ))));
+    }
+    Ok((id.trim().to_owned(), value.to_owned()))
+}
+
+fn build_patch_ops(
+    renames: &[String],
+    set_texts: &[String],
+    set_visibles: &[String],
+    set_opacities: &[String],
+    set_fills: &[String],
+    ops_json: Option<&str>,
+) -> Result<Vec<PatchOp>, CliError> {
+    let mut ops = Vec::new();
+    for raw in renames {
+        let (node_id, name) = split_kv_arg(raw, "--rename")?;
+        ops.push(PatchOp::RenameNode { node_id, name });
+    }
+    for raw in set_texts {
+        let (node_id, characters) = split_kv_arg(raw, "--set-text")?;
+        ops.push(PatchOp::SetText {
+            node_id,
+            characters,
+        });
+    }
+    for raw in set_visibles {
+        let (node_id, val) = split_kv_arg(raw, "--set-visible")?;
+        let visible = val.parse::<bool>().map_err(|_| {
+            CliError::Core(CoreError::InvalidPatch(format!(
+                "invalid boolean `{val}` for --set-visible"
+            )))
+        })?;
+        ops.push(PatchOp::SetVisible { node_id, visible });
+    }
+    for raw in set_opacities {
+        let (node_id, val) = split_kv_arg(raw, "--set-opacity")?;
+        let opacity = val.parse::<f32>().map_err(|_| {
+            CliError::Core(CoreError::InvalidPatch(format!(
+                "invalid float `{val}` for --set-opacity"
+            )))
+        })?;
+        ops.push(PatchOp::SetOpacity { node_id, opacity });
+    }
+    for raw in set_fills {
+        let (node_id, val) = split_kv_arg(raw, "--set-fill")?;
+        let color = RgbaColor::from_hex(&val)?;
+        ops.push(PatchOp::SetSolidFill { node_id, color });
+    }
+    if let Some(raw_json) = ops_json {
+        let parsed: Vec<PatchOp> = serde_json::from_str(raw_json)?;
+        ops.extend(parsed);
+    }
+    if ops.is_empty() {
+        return Err(CliError::Core(CoreError::InvalidPatch(
+            "no patch operations provided (pass --rename, --set-text, --set-visible, --set-opacity, --set-fill, or --ops-json)".to_owned(),
+        )));
+    }
+    Ok(ops)
+}
+
+fn build_lint_fix_ops<D: DocumentEngine>(
+    engine: &D,
+    input_path: &Path,
+    issues: &[format::LintIssue],
+) -> Result<Vec<PatchOp>, CliError> {
+    let mut node_kinds: BTreeMap<(usize, String), String> = BTreeMap::new();
+    let mut visited_pages = BTreeSet::new();
+    for issue in issues {
+        if (issue.rule == "unnamed-layer" || issue.rule == "duplicate-sibling-name")
+            && visited_pages.insert(issue.page_index)
+        {
+            let tree = engine.tree(input_path, issue.page_index, None)?;
+            for node in tree.nodes {
+                node_kinds.insert((issue.page_index, node.id), node.kind);
+            }
+        }
+    }
+
+    let mut ops = Vec::new();
+    let mut seen_node_ids = BTreeSet::new();
+    let mut duplicate_counters: BTreeMap<String, usize> = BTreeMap::new();
+
+    for issue in issues {
+        let Some(node_id) = issue.node_id.as_ref() else {
+            continue;
+        };
+        if !seen_node_ids.insert(node_id.clone()) {
+            continue;
+        }
+        match issue.rule.as_str() {
+            "unnamed-layer" => {
+                let kind = node_kinds
+                    .get(&(issue.page_index, node_id.clone()))
+                    .map_or("LAYER", String::as_str);
+                ops.push(PatchOp::RenameNode {
+                    node_id: node_id.clone(),
+                    name: format!("{kind}-{node_id}"),
+                });
+            }
+            "duplicate-sibling-name" => {
+                let key = format!("{}:{}", issue.page_index, issue.node_name);
+                let count = duplicate_counters.entry(key).or_insert(1);
+                *count += 1;
+                ops.push(PatchOp::RenameNode {
+                    node_id: node_id.clone(),
+                    name: format!("{} ({})", issue.node_name, *count),
+                });
+            }
+            _ => {}
+        }
+    }
+
+    Ok(ops)
 }
 
 fn execute_plugin<P: PluginHostApi>(
@@ -511,7 +761,7 @@ mod tests {
         )
         .unwrap();
         assert!(human.contains("fig (.fig, .jam, .deck)"));
-        assert!(human.contains("[read=true, write=false]"));
+        assert!(human.contains("[read=true, write=true]"));
 
         let raw_json = execute_with(
             &parse(&["openpencil", "formats", "--json"]),
