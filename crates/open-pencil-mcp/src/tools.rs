@@ -6,9 +6,56 @@ use open_pencil_lua::{PluginCapability, PluginHostApi};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
+use crate::calc::evaluate_calc;
 use crate::protocol::{
     MAX_RESULT_BYTES, McpToolDefinition, ToolAnnotations, tool_result_err, tool_result_ok_budgeted,
 };
+use crate::tokens_import::run_import_tokens;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolPolicy {
+    pub disabled_tools: HashSet<String>,
+    pub allow_eval: bool,
+}
+
+impl Default for ToolPolicy {
+    fn default() -> Self {
+        Self {
+            disabled_tools: HashSet::new(),
+            allow_eval: true,
+        }
+    }
+}
+
+impl ToolPolicy {
+    /// Returns `true` if `tool_name` is an evaluation tool gated by `allow_eval`.
+    #[must_use]
+    pub fn is_eval_tool(tool_name: &str) -> bool {
+        matches!(tool_name, "eval" | "fig_eval" | "lua_eval") || tool_name.ends_with(":eval")
+    }
+
+    /// Returns `true` if `tool_name` is permitted by this policy.
+    #[must_use]
+    pub fn allows(&self, tool_name: &str) -> bool {
+        if !self.allow_eval && Self::is_eval_tool(tool_name) {
+            return false;
+        }
+        !self.disabled_tools.contains(tool_name)
+    }
+
+    /// Validates whether `tool_name` may be called under this policy.
+    pub fn check(&self, tool_name: &str) -> Result<(), String> {
+        if !self.allow_eval && Self::is_eval_tool(tool_name) {
+            return Err(format!(
+                "tool `{tool_name}` is disabled: eval tools are disallowed by tool policy"
+            ));
+        }
+        if self.disabled_tools.contains(tool_name) {
+            return Err(format!("tool `{tool_name}` is disabled by tool policy"));
+        }
+        Ok(())
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolDispatchError {
@@ -386,6 +433,131 @@ pub fn core_tool_definitions() -> Vec<McpToolDefinition> {
             }),
             annotations: ToolAnnotations::mutating(),
         },
+        McpToolDefinition {
+            name: "fig_ancestors".to_owned(),
+            description: "Return the ancestor chain from the page root to a node's parent"
+                .to_owned(),
+            input_schema: node_lookup_schema(),
+            annotations: ToolAnnotations::read_only(),
+        },
+        McpToolDefinition {
+            name: "fig_bounds".to_owned(),
+            description:
+                "Return node bounds alongside normalized rect and center metadata from node detail"
+                    .to_owned(),
+            input_schema: node_lookup_schema(),
+            annotations: ToolAnnotations::read_only(),
+        },
+        McpToolDefinition {
+            name: "fig_describe".to_owned(),
+            description:
+                "Return comprehensive node context including detail, ancestors, and direct children"
+                    .to_owned(),
+            input_schema: node_lookup_schema(),
+            annotations: ToolAnnotations::read_only(),
+        },
+        McpToolDefinition {
+            name: "fig_calc".to_owned(),
+            description:
+                "Evaluate deterministic design math (contrast_ratio, spacing_check, px_to_rem, rem_to_px, aspect_ratio) without a file"
+                    .to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "operation": {
+                        "type": "string",
+                        "enum": ["contrast_ratio", "spacing_check", "px_to_rem", "rem_to_px", "aspect_ratio"],
+                        "description": "Design math operation to execute",
+                    },
+                    "foreground": {
+                        "type": "string",
+                        "description": "Foreground #RRGGBB hex color (contrast_ratio)",
+                    },
+                    "background": {
+                        "type": "string",
+                        "description": "Background #RRGGBB hex color (contrast_ratio)",
+                    },
+                    "value": {
+                        "type": "number",
+                        "description": "Numeric input for spacing_check, px_to_rem, or rem_to_px",
+                    },
+                    "values": {
+                        "type": "array",
+                        "items": { "type": "number" },
+                        "description": "Optional numeric array for spacing_check",
+                    },
+                    "base": {
+                        "type": "number",
+                        "default": 8.0,
+                        "description": "Base grid unit for spacing_check (defaults to 8)",
+                    },
+                    "base_font_size": {
+                        "type": "number",
+                        "default": 16.0,
+                        "description": "Root font size in px for px_to_rem and rem_to_px (defaults to 16)",
+                    },
+                    "width": {
+                        "type": "number",
+                        "description": "Width input for aspect_ratio",
+                    },
+                    "height": {
+                        "type": "number",
+                        "description": "Height input for aspect_ratio",
+                    },
+                    "target_width": {
+                        "type": "number",
+                        "description": "Optional target width to compute proportional height in aspect_ratio",
+                    },
+                    "target_height": {
+                        "type": "number",
+                        "description": "Optional target height to compute proportional width in aspect_ratio",
+                    },
+                },
+                "required": ["operation"],
+            }),
+            annotations: ToolAnnotations::read_only(),
+        },
+        McpToolDefinition {
+            name: "fig_import_tokens".to_owned(),
+            description:
+                "Import DTCG JSON ($value/$type) or flat token maps into existing .fig variables via PatchOp (defaults to dry_run: true)"
+                    .to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Path to the input .fig file",
+                    },
+                    "tokens": {
+                        "description": "DTCG JSON token tree ($value/$type), flat name->value map, or array of {id/name, value} items",
+                    },
+                    "output": {
+                        "type": "string",
+                        "description": "Optional output .fig path (defaults to in-place target when dry_run is false)",
+                    },
+                    "mode": {
+                        "type": "string",
+                        "description": "Optional variable mode ID or mode name context",
+                    },
+                    "dry_run": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Validate and preview variable patches without modifying disk (default true)",
+                    },
+                },
+                "required": ["path", "tokens"],
+            }),
+            annotations: ToolAnnotations::mutating(),
+        },
+        McpToolDefinition {
+            name: "sketch_inspect".to_owned(),
+            description:
+                "Inspect a .sketch ZIP+JSON document summary (pages, layers, symbols, text styles, colors)"
+                    .to_owned(),
+            input_schema: path_only_schema("Path to the .sketch file"),
+            annotations: ToolAnnotations::read_only(),
+        },
         #[cfg(feature = "render")]
         McpToolDefinition {
             name: "fig_preview".to_owned(),
@@ -439,6 +611,33 @@ pub fn all_tool_definitions<P: PluginHostApi>(plugins: &P) -> Vec<McpToolDefinit
         });
     }
     defs
+}
+
+/// Returns all core and plugin tool definitions filtered by the given [`ToolPolicy`].
+#[must_use]
+pub fn all_tool_definitions_with_policy<P: PluginHostApi>(
+    plugins: &P,
+    policy: &ToolPolicy,
+) -> Vec<McpToolDefinition> {
+    all_tool_definitions(plugins)
+        .into_iter()
+        .filter(|tool| policy.allows(&tool.name))
+        .collect()
+}
+
+/// Dispatches an MCP tool call after enforcing [`ToolPolicy`].
+pub fn dispatch_tool_call_with_policy<D: DocumentEngine, P: PluginHostApi>(
+    engine: &D,
+    plugins: &P,
+    safe_root: Option<&SafeRoot>,
+    policy: &ToolPolicy,
+    name: &str,
+    arguments: Value,
+) -> Result<Value, ToolDispatchError> {
+    if let Err(msg) = policy.check(name) {
+        return Err(ToolDispatchError::InvalidParams(msg));
+    }
+    dispatch_tool_call(engine, plugins, safe_root, name, arguments)
 }
 
 pub fn dispatch_tool_call<D: DocumentEngine, P: PluginHostApi>(
@@ -499,6 +698,21 @@ pub fn dispatch_tool_call<D: DocumentEngine, P: PluginHostApi>(
         }
         "fig_preview_patch" => dispatch_fig_preview_patch(engine, safe_root, &args, name),
         "fig_patch" => dispatch_fig_patch(engine, safe_root, &args, name),
+        "fig_ancestors" => dispatch_node_tool(safe_root, &args, name, |p, page_index, node_id| {
+            engine.ancestors(p, page_index, node_id)
+        }),
+        "fig_bounds" => dispatch_fig_bounds(engine, safe_root, &args, name),
+        "fig_describe" => dispatch_node_tool(safe_root, &args, name, |p, page_index, node_id| {
+            engine.describe(p, page_index, node_id)
+        }),
+        "fig_calc" => {
+            let result = evaluate_calc(&args)?;
+            serialize_tool_success(Some(name), &result)
+        }
+        "fig_import_tokens" => dispatch_fig_import_tokens(engine, safe_root, &args, name),
+        "sketch_inspect" => {
+            dispatch_path_tool(safe_root, &args, name, |p| engine.sketch_inspect(p))
+        }
         #[cfg(feature = "render")]
         "fig_preview" => dispatch_fig_preview(engine, plugins, safe_root, &args),
         other => Err(ToolDispatchError::UnknownTool(format!(
@@ -741,31 +955,129 @@ fn dispatch_fig_patch<D: DocumentEngine>(
 ) -> Result<Value, ToolDispatchError> {
     let path = required_non_empty_str(args, "path")?;
     let output = optional_non_empty_str(args, "output")?;
-    let dry_run = match args.get("dry_run") {
-        None | Some(Value::Null) => true,
-        Some(Value::Bool(flag)) => *flag,
-        Some(_) => {
-            return Err(ToolDispatchError::InvalidParams(
-                "argument `dry_run` must be a boolean".to_owned(),
-            ));
-        }
-    };
+    let dry_run = optional_dry_run(args)?;
     let ops = parse_patch_ops(args)?;
 
-    let resolved_in = match resolve_path(safe_root, &path) {
-        Ok(p) => p,
-        Err(err) => return Ok(tool_result_err(err.to_string())),
-    };
-    let resolved_out = match output {
-        Some(out_raw) => match resolve_path(safe_root, &out_raw) {
-            Ok(p) => Some(p),
-            Err(err) => return Ok(tool_result_err(err.to_string())),
-        },
-        None => None,
-    };
+    let (resolved_in, resolved_out) =
+        match resolve_input_output_paths(safe_root, &path, output.as_deref()) {
+            Ok(paths) => paths,
+            Err(err_val) => return Ok(err_val),
+        };
 
     let result = engine.patch_file(&resolved_in, resolved_out.as_deref(), &ops, dry_run);
     core_result_to_mcp(Some(tool_name), result)
+}
+
+fn dispatch_fig_bounds<D: DocumentEngine>(
+    engine: &D,
+    safe_root: Option<&SafeRoot>,
+    args: &Map<String, Value>,
+    tool_name: &str,
+) -> Result<Value, ToolDispatchError> {
+    let path = required_non_empty_str(args, "path")?;
+    let page_index = usize_or_default(args, "page_index", 0)?;
+    let node_id = required_non_empty_str(args, "node_id")?;
+
+    let detail = match resolve_path(safe_root, &path)
+        .and_then(|resolved| engine.node_detail(&resolved, page_index, &node_id))
+    {
+        Ok(detail) => detail,
+        Err(err) => return Ok(tool_result_err(err.to_string())),
+    };
+
+    let (rect, center) = detail.bounds.map_or((Value::Null, Value::Null), |b| {
+        let left = if b.width >= 0.0 { b.x } else { b.x + b.width };
+        let top = if b.height >= 0.0 { b.y } else { b.y + b.height };
+        let width = b.width.abs();
+        let height = b.height.abs();
+        let right = left + width;
+        let bottom = top + height;
+        (
+            json!({
+                "x": left,
+                "y": top,
+                "width": width,
+                "height": height,
+                "left": left,
+                "top": top,
+                "right": right,
+                "bottom": bottom,
+            }),
+            json!({
+                "x": left + width / 2.0,
+                "y": top + height / 2.0,
+            }),
+        )
+    });
+
+    let payload = json!({
+        "id": detail.id,
+        "name": detail.name,
+        "kind": detail.kind,
+        "page_index": page_index,
+        "has_bounds": detail.bounds.is_some(),
+        "bounds": detail.bounds,
+        "rect": rect,
+        "center": center,
+    });
+    serialize_tool_success(Some(tool_name), &payload)
+}
+
+fn dispatch_fig_import_tokens<D: DocumentEngine>(
+    engine: &D,
+    safe_root: Option<&SafeRoot>,
+    args: &Map<String, Value>,
+    tool_name: &str,
+) -> Result<Value, ToolDispatchError> {
+    let path = required_non_empty_str(args, "path")?;
+    let output = optional_non_empty_str(args, "output")?;
+    let mode = optional_non_empty_str(args, "mode")?;
+    let dry_run = optional_dry_run(args)?;
+    let tokens_arg = args
+        .get("tokens")
+        .ok_or_else(|| ToolDispatchError::InvalidParams("missing argument `tokens`".to_owned()))?;
+
+    let (resolved_in, resolved_out) =
+        match resolve_input_output_paths(safe_root, &path, output.as_deref()) {
+            Ok(paths) => paths,
+            Err(err_val) => return Ok(err_val),
+        };
+
+    run_import_tokens(
+        engine,
+        &resolved_in,
+        resolved_out.as_deref(),
+        mode.as_deref(),
+        tokens_arg,
+        dry_run,
+        tool_name,
+    )
+}
+
+fn optional_dry_run(args: &Map<String, Value>) -> Result<bool, ToolDispatchError> {
+    match args.get("dry_run") {
+        None | Some(Value::Null) => Ok(true),
+        Some(Value::Bool(flag)) => Ok(*flag),
+        Some(_) => Err(ToolDispatchError::InvalidParams(
+            "argument `dry_run` must be a boolean".to_owned(),
+        )),
+    }
+}
+
+fn resolve_input_output_paths(
+    safe_root: Option<&SafeRoot>,
+    input: &str,
+    output: Option<&str>,
+) -> Result<(PathBuf, Option<PathBuf>), Value> {
+    let resolved_in =
+        resolve_path(safe_root, input).map_err(|err| tool_result_err(err.to_string()))?;
+    let resolved_out = match output {
+        Some(out_raw) => {
+            Some(resolve_path(safe_root, out_raw).map_err(|err| tool_result_err(err.to_string()))?)
+        }
+        None => None,
+    };
+    Ok((resolved_in, resolved_out))
 }
 
 fn parse_patch_ops(args: &Map<String, Value>) -> Result<Vec<PatchOp>, ToolDispatchError> {
