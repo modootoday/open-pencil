@@ -212,6 +212,73 @@ local function render_jsx(info, tree)
   return table.concat(lines, "\n")
 end
 
+local function render_svg(tree)
+  local nodes = tree.nodes or {}
+  local row_height = 28
+  local margin = 16
+  local width = 640
+  local count = #nodes
+  if count < 1 then
+    count = 1
+  end
+  local height = margin * 2 + count * row_height
+  if height > 4096 then
+    height = 4096
+  end
+
+  local lines = {
+    string.format(
+      '<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d">',
+      width,
+      height,
+      width,
+      height
+    ),
+    string.format('  <rect x="0" y="0" width="%d" height="%d" fill="#0f172a"/>', width, height),
+  }
+
+  for i, node in ipairs(nodes) do
+    local depth = node.depth or 0
+    if depth > 10 then
+      depth = 10
+    end
+    local x = margin + depth * 20
+    local y = margin + (i - 1) * row_height
+    if y + 22 > height then
+      break
+    end
+    local bar_w = width - (x + margin)
+    if bar_w < 40 then
+      bar_w = 40
+    end
+    local kind = string.upper(tostring(node.kind or ""))
+    local fill = "#334155"
+    if kind == "CANVAS" then
+      fill = "#1e293b"
+    elseif kind == "FRAME" or kind == "SECTION" then
+      fill = "#1d4ed8"
+    elseif kind == "COMPONENT" or kind == "SYMBOL" or kind == "INSTANCE" then
+      fill = "#7c3aed"
+    elseif kind == "TEXT" then
+      fill = "#0f766e"
+    end
+    table.insert(
+      lines,
+      string.format(
+        '  <rect x="%d" y="%d" width="%d" height="20" rx="4" fill="%s" stroke="#94a3b8" stroke-width="1"><title>%s</title></rect>',
+        x,
+        y,
+        bar_w,
+        fill,
+        escape_html_text(tostring(node.name or node.id or ""))
+      )
+    )
+  end
+
+  table.insert(lines, "</svg>")
+  return table.concat(lines, "\n")
+end
+
 local function run_outline(input)
   local params = input or {}
   local file = params.file
@@ -225,8 +292,8 @@ local function run_outline(input)
   end
 
   local format = params.format or "markdown"
-  if format ~= "markdown" and format ~= "jsx" and format ~= "html" then
-    error(string.format("unsupported export format: %s (expected markdown, jsx, or html)", tostring(format)))
+  if format ~= "markdown" and format ~= "jsx" and format ~= "html" and format ~= "svg" then
+    error(string.format("unsupported export format: %s (expected markdown, jsx, html, or svg)", tostring(format)))
   end
 
   local info = op.info(file)
@@ -238,8 +305,10 @@ local function run_outline(input)
     output = render_markdown(info, tree)
   elseif format == "html" then
     output = render_html(info, tree)
-  else
+  elseif format == "jsx" then
     output = render_jsx(info, tree)
+  else
+    output = render_svg(tree)
   end
 
   return {
@@ -253,21 +322,21 @@ end
 
 return {
   name = "export",
-  version = "0.2.0",
-  description = "Export .fig page node trees into deterministic Markdown, JSX, or HTML outlines",
+  version = "0.3.0",
+  description = "Export .fig page node trees into deterministic Markdown, JSX, HTML, or SVG wireframes",
   capabilities = { "doc:read" },
   hooks = {
-    exporters = { "markdown", "jsx", "html" },
+    exporters = { "markdown", "jsx", "html", "svg" },
   },
   commands = {
     outline = {
-      description = "Render a .fig page structure as markdown, jsx, or html",
+      description = "Render a .fig page structure as markdown, jsx, html, or svg",
       run = run_outline,
     },
   },
   tools = {
     outline = {
-      description = "Export a .fig page tree as deterministic Markdown, JSX, or HTML structural outline text",
+      description = "Export a .fig page tree as deterministic Markdown, JSX, HTML, or wireframe SVG",
       input_schema = {
         type = "object",
         required = { "file" },
@@ -284,7 +353,7 @@ return {
           },
           format = {
             type = "string",
-            enum = { "markdown", "jsx", "html" },
+            enum = { "markdown", "jsx", "html", "svg" },
             default = "markdown",
             description = "Output outline format (default markdown)",
           },

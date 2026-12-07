@@ -37,3 +37,4 @@ Deliver a fast, lightweight, security-hardened `openpencil` Rust binary and Lua 
 ## Record
 
 - Phase 0 authored in PR #1 (`agy/gov/specfold-canon-and-rust-lua-design`).
+- Phases 0-5 completed across PRs #2-#8 (clean orphan core, Lua 5.4 SDK + `meta/op.d.lua` + `plugins.lock`, lossless incremental `.fig` patcher, MCP 2025 + optional HTTP, optional `resvg` PNG preview, cross-OS CI/supply-chain gates, and `modoo-v*` tap/scoop release automation).

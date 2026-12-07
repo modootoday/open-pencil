@@ -19,7 +19,7 @@ Version 0.1.0. Unified CI/CD, runner routing, branch protection rulesets, and su
 
 ### 1. Runner Routing (`CI_RUNNER_LABEL`)
 
-1. All CI workflow jobs MUST declare `runs-on: ${{ vars.CI_RUNNER_LABEL || 'ubuntu-24.04' }}` and explicit `timeout-minutes`.
+1. Single-runner Linux CI jobs (`specfold`, `supply-chain`, `gate`) MUST declare `runs-on: ${{ vars.CI_RUNNER_LABEL || 'ubuntu-24.04' }}` and explicit `timeout-minutes`; multi-OS test/release matrices target `windows-2025`, `macos-15`, and `${{ vars.CI_RUNNER_LABEL || 'ubuntu-24.04' }}`.
 2. Because `modootoday/open-pencil` is a Public fork and ModooToday Org self-hosted runner groups (`Default`, `modootoday-browser-private`) enforce `allows_public_repositories = false`, repository variable `CI_RUNNER_LABEL = ubuntu-24.04` overrides the Org `datalab` default safely.
 3. CI setup steps MUST check `command -v specfold` before downloading `specfold v0.7.2` (with mandatory SHA-256 verification) so workflows remain immediately portable to Org self-hosted runners if visibility or runner groups change.
 
@@ -28,11 +28,11 @@ Version 0.1.0. Unified CI/CD, runner routing, branch protection rulesets, and su
 4. **Third-party action pinning**: Every external `uses:` action in `.github/workflows/` MUST be pinned to a full 40-hex commit SHA with its version in an inline comment.
 5. **Minimal permissions**: Workflows default to `permissions: contents: read`, elevating only specific jobs that push releases or sync `master`.
 6. **Active workflows on `modootoday/main`**:
-   - `.github/workflows/ci.yml`: Runs on `pull_request` to `modootoday/main` and `workflow_dispatch`. Executes `Specfold & governance` (`specfold check` + `governance-check.py ci`), `Rust workspace` (`cargo fmt`, `clippy -D warnings`, `cargo test`), and `CI gate` (fail-closed aggregate).
+   - `.github/workflows/ci.yml`: Runs on `pull_request` to `modootoday/main` and `workflow_dispatch`. Executes `Specfold & governance` (`specfold check`, `governance-check.py ci`, `generate-package-manifests.py --self-test`), cross-OS `Rust` matrix (`ubuntu-24.04`, `windows-2025`, `macos-15` covering `fmt`, `clippy --all-features -D warnings`, `--no-default-features`, `--all-features`), `Supply chain` (`cargo-deny`, `cargo-shear`, `osv-scanner`, `cargo-cyclonedx`), and fail-closed `CI gate`.
+   - `.github/workflows/release.yml`: Runs on `modoo-v*` tags and `workflow_dispatch`. Builds `--all-features --locked` across Linux/Windows/macOS, attaches `SHA256SUMS.txt`, per-archive `.sha256`, CycloneDX 1.5 SBOM, `openpencil.rb`/`openpencil.json` manifests, and SLSA build provenance (`actions/attest-build-provenance`); optionally pushes tap/bucket updates when `HOMEBREW_TAP_TOKEN` / `SCOOP_BUCKET_TOKEN` secrets are configured.
    - `.github/workflows/pr-title.yml`: Enforces Conventional Commit syntax and zero Hangul on PR titles.
    - `.github/workflows/public-surface-drift.yml`: Runs `governance-check.py ci` on PRs and daily cron.
    - `.github/workflows/upstream-sync.yml`: Weekly + manual `merge-upstream` fast-forward sync of `master` mirror + upstream crate version summary.
-   - Future PR (when `Cargo.toml` lands): Cross-OS `windows-2025` / `macos-15` matrix, `cargo-deny` (`deny.toml`), `cargo-shear`, MSRV `--locked`, and `release.yml` on `modoo-v*` tags.
 7. **Disabled upstream workflows**: Upstream web/cloud/Tauri deploy/nightly/image workflows (13 workflow files + 2 stale deploy IDs on `origin`) remain disabled in repository Actions settings.
 
 ### 3. Branch & Tag Protection (GitHub Rulesets)

@@ -330,7 +330,8 @@ mod tests {
         ] {
             assert!(names.contains(&expected), "missing tool {expected}");
         }
-        assert_eq!(tools.len(), 11);
+        let expected_count = if cfg!(feature = "render") { 12 } else { 11 };
+        assert_eq!(tools.len(), expected_count);
 
         for tool in tools {
             assert!(
@@ -607,7 +608,32 @@ mod tests {
         assert_eq!(r2["id"], 2);
         assert_eq!(r2["result"], json!({}));
         assert_eq!(r3["id"], 3);
-        assert_eq!(r3["result"]["tools"].as_array().unwrap().len(), 11);
+        let expected_count = if cfg!(feature = "render") { 12 } else { 11 };
+        assert_eq!(
+            r3["result"]["tools"].as_array().unwrap().len(),
+            expected_count
+        );
+    }
+
+    #[cfg(feature = "render")]
+    #[test]
+    fn fig_preview_returns_valid_base64_png_image_content() {
+        use base64::Engine as _;
+
+        let server = test_server();
+        let resp = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":80,"method":"tools/call","params":{"name":"fig_preview","arguments":{"path":"demo.fig","page_index":0,"scale":1.0}}}"#,
+        );
+        assert_eq!(resp["result"]["isError"], false);
+        let item = &resp["result"]["content"][0];
+        assert_eq!(item["type"], "image");
+        assert_eq!(item["mimeType"], "image/png");
+        let raw_b64 = item["data"].as_str().unwrap();
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(raw_b64)
+            .unwrap();
+        assert!(decoded.starts_with(b"\x89PNG\r\n\x1a\n"));
     }
 
     #[test]

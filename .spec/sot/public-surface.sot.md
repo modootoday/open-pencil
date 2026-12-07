@@ -8,7 +8,7 @@ created: 2026-12-07T20:30:47Z
 updated: 2026-12-07T20:30:47Z
 rel:
   depends_on: [sot:open-pencil/language-english-only]
-  governs: [README.md, .github]
+  governs: [README.md, .github, skills]
 ---
 
 # Public Surface and Documentation Separation
@@ -17,7 +17,7 @@ Version 0.1.0. Strict boundary separating public human-facing documentation from
 
 ## Rule
 
-1. **Human vs Agent surfaces**: Human-facing docs (`README.md`, GitHub Releases, issue templates) stay clear, concise, and free of internal agent notation. Agent/governance surfaces live under `.spec/`, `.agents/`, `AGENTS.md`, and `verify/`.
+1. **Human vs Agent surfaces**: Human-facing docs (`README.md`, GitHub Releases, issue templates, and `skills/` entrypoints) stay clear, concise, and free of internal agent notation. Agent/governance surfaces live under `.spec/`, `.agents/`, `AGENTS.md`, and `verify/`.
 2. **Zero raw Specfold syntax on human docs**: `README.md` MUST NOT contain raw `[[...]]` cross-link tokens.
 3. **Zero local environment leakage**: No tracked file may contain user home paths, private tokens, credentials, or internal session URLs.
 4. **Automated drift gate**: `.github/workflows/public-surface-drift.yml` runs `verify/scripts/governance-check.py ci` on every PR targeting `modootoday/main` and on daily schedule.
