@@ -1,0 +1,39 @@
+name: PR title
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-title-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pr-title:
+    name: PR title
+    runs-on: ${{ vars.CI_RUNNER_LABEL || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    steps:
+      - name: Validate Conventional Commit PR title
+        shell: bash
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          python3 - <<'PY'
+          import os, re, sys
+          title = os.environ.get("PR_TITLE", "").strip()
+          if re.search(r"[\uAC00-\uD7A3\u1100-\u11FF\u3130-\u318F]", title):
+              print(f"ERROR: Hangul is not allowed in PR title: {title!r}", file=sys.stderr)
+              sys.exit(1)
+          if len(title) > 100:
+              print(f"ERROR: PR title exceeds 100 chars ({len(title)}): {title!r}", file=sys.stderr)
+              sys.exit(1)
+          pat = re.compile(r"^(feat|fix|refactor|perf|docs|test|build|ci|chore)(\([a-z0-9._/-]+\))?!?: .+")
+          if not pat.match(title):
+              print(f"ERROR: PR title must follow Conventional Commits: {title!r}", file=sys.stderr)
+              sys.exit(1)
+          print(f"Valid PR title: {title}")
+          PY

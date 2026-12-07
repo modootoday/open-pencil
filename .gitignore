@@ -1,0 +1,7 @@
+/target/
+.spec.local/
+.specfold/
+verify/out/
+*.swp
+.DS_Store
+Thumbs.db

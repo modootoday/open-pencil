@@ -1,0 +1,128 @@
+name: CI
+
+on:
+  pull_request:
+    branches:
+      - modootoday/main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  specfold:
+    name: Specfold & governance
+    runs-on: ${{ vars.CI_RUNNER_LABEL || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Ensure specfold CLI is installed
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v specfold >/dev/null 2>&1; then
+            specfold --version
+            exit 0
+          fi
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          curl -fsSL -o "$tmp/specfold.tar.gz" "https://github.com/modootoday/specfold/releases/download/v0.7.2/specfold-x86_64-unknown-linux-gnu.tar.gz"
+          curl -fsSL -o "$tmp/specfold.tar.gz.sha256" "https://github.com/modootoday/specfold/releases/download/v0.7.2/specfold-x86_64-unknown-linux-gnu.tar.gz.sha256"
+          (cd "$tmp" && sed 's|specfold-x86_64-unknown-linux-gnu.tar.gz|specfold.tar.gz|' specfold.tar.gz.sha256 | sha256sum -c -)
+          mkdir -p "$HOME/.local/bin"
+          tar -xzf "$tmp/specfold.tar.gz" -C "$HOME/.local/bin" --strip-components=1
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/specfold" --version
+
+      - name: Validate specfold governance documents
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f spec.toml ]; then
+            specfold check
+          else
+            echo "No spec.toml present yet; skipping specfold check"
+          fi
+
+      - name: Run repository governance checks
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f verify/scripts/governance-check.py ]; then
+            python3 verify/scripts/governance-check.py ci
+          else
+            echo "No verify/scripts/governance-check.py present yet; skipping"
+          fi
+
+  rust:
+    name: Rust workspace
+    runs-on: ${{ vars.CI_RUNNER_LABEL || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check Cargo workspace presence
+        id: check-cargo
+        shell: bash
+        run: |
+          if [ -f Cargo.toml ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "No Cargo.toml yet (spec-first stage); skipping Rust build/test."
+          fi
+
+      - name: Show active Rust toolchain
+        if: steps.check-cargo.outputs.present == 'true'
+        shell: bash
+        run: rustup show
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.check-cargo.outputs.present == 'true'
+        with:
+          shared-key: rust-workspace
+
+      - name: Check formatting
+        if: steps.check-cargo.outputs.present == 'true'
+        shell: bash
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy
+        if: steps.check-cargo.outputs.present == 'true'
+        shell: bash
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run workspace tests
+        if: steps.check-cargo.outputs.present == 'true'
+        shell: bash
+        run: cargo test --workspace
+
+  gate:
+    name: CI gate
+    needs: [specfold, rust]
+    if: always()
+    runs-on: ${{ vars.CI_RUNNER_LABEL || 'ubuntu-24.04' }}
+    timeout-minutes: 5
+    steps:
+      - name: Require all CI checks
+        shell: bash
+        env:
+          SPECFOLD_RESULT: ${{ needs.specfold.result }}
+          RUST_RESULT: ${{ needs.rust.result }}
+        run: |
+          set -euo pipefail
+          if [ "$SPECFOLD_RESULT" != "success" ] || [ "$RUST_RESULT" != "success" ]; then
+            echo "Gate failed: specfold=$SPECFOLD_RESULT, rust=$RUST_RESULT"
+            exit 1
+          fi
+          echo "All required checks succeeded."
