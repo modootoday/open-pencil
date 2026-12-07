@@ -1,0 +1,11 @@
+name: Feature Request
+description: Propose a lightweight Rust core capability, Lua 5.4 plugin API, CLI command, or MCP tool.
+title: "feat: "
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Problem and proposed design
+      description: Explain whether this belongs in Rust core (`op-core`) or as a sandboxed Lua 5.4 plugin (`plugins/`).
+    validations:
+      required: true

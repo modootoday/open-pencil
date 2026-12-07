@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Upstream OpenPencil Repository
+    url: https://github.com/open-pencil/open-pencil
+    about: Issues strictly affecting upstream web editor or desktop behavior belong upstream.
