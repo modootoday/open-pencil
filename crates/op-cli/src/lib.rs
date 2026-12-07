@@ -3,10 +3,11 @@ mod format;
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
-use op_core::{DocumentEngine, MockDocumentEngine, SafeRoot};
-use op_lua::{MockPluginHost, PluginHostApi};
+use op_core::{DocumentEngine, FigDocumentEngine, MockDocumentEngine, SafeRoot};
+use op_lua::{LuaPluginHost, MockPluginHost, PluginHostApi, SandboxLimits};
 
 pub use error::CliError;
 pub use op_mcp::McpServer;
@@ -221,6 +222,51 @@ pub fn execute_with<D: DocumentEngine, P: PluginHostApi>(
     }
 }
 
+/// Run a parsed CLI invocation using the live `FigDocumentEngine` and `LuaPluginHost` backends.
+pub fn run_live(cli: &Cli) -> Result<Option<String>, CliError> {
+    let safe_root = SafeRoot::new(&cli.root)?;
+    let engine = FigDocumentEngine::new(safe_root.clone());
+    let plugins = load_plugins(cli, Arc::new(engine.clone()), safe_root)?;
+    run_with(cli, engine, plugins)
+}
+
+fn load_plugins(
+    cli: &Cli,
+    engine: Arc<dyn DocumentEngine>,
+    safe_root: SafeRoot,
+) -> Result<LuaPluginHost, CliError> {
+    let resolved_dir = if cli.plugins_dir.is_dir() {
+        Some(cli.plugins_dir.clone())
+    } else {
+        let under_root = cli.root.join(&cli.plugins_dir);
+        if under_root.is_dir() {
+            Some(under_root)
+        } else {
+            None
+        }
+    };
+
+    match resolved_dir {
+        Some(dir) => Ok(LuaPluginHost::discover(
+            &dir,
+            engine,
+            safe_root,
+            SandboxLimits::default(),
+        )?),
+        None if cli.plugins_dir == Path::new("plugins") => Ok(LuaPluginHost::new(
+            engine,
+            safe_root,
+            SandboxLimits::default(),
+        )),
+        None => Ok(LuaPluginHost::discover(
+            &cli.plugins_dir,
+            engine,
+            safe_root,
+            SandboxLimits::default(),
+        )?),
+    }
+}
+
 /// Run a parsed CLI invocation, starting the stdio MCP server when `Command::Mcp` is selected.
 pub fn run_with<D: DocumentEngine, P: PluginHostApi>(
     cli: &Cli,
@@ -228,7 +274,8 @@ pub fn run_with<D: DocumentEngine, P: PluginHostApi>(
     plugins: P,
 ) -> Result<Option<String>, CliError> {
     if matches!(cli.command, Command::Mcp) {
-        let server = McpServer::new(engine, plugins);
+        let safe_root = SafeRoot::new(&cli.root)?;
+        let server = McpServer::new(engine, plugins).with_safe_root(safe_root);
         run_mcp_stdio(&server)?;
         return Ok(None);
     }

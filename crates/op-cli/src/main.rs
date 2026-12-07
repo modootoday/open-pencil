@@ -5,7 +5,7 @@ use clap::Parser as _;
 
 fn main() -> ExitCode {
     let cli = op_cli::Cli::parse();
-    match op_cli::run_with(&cli, op_core::MockDocumentEngine, op_lua::MockPluginHost) {
+    match op_cli::run_live(&cli) {
         Ok(Some(output)) => {
             let mut stdout = std::io::stdout().lock();
             if writeln!(stdout, "{output}").is_err() {
