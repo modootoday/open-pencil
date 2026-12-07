@@ -39,24 +39,51 @@ impl SafeRoot {
             }
         }
 
-        let target = if normalized.exists() {
-            std::fs::canonicalize(&normalized)?
-        } else if let Some(parent) = normalized.parent()
-            && parent.exists()
-        {
-            let canon_parent = std::fs::canonicalize(parent)?;
-            let name = normalized
-                .file_name()
-                .ok_or_else(|| CoreError::PathOutsideRoot(candidate.to_path_buf()))?;
-            canon_parent.join(name)
-        } else {
-            normalized
-        };
+        let mut probe = normalized;
+        let mut tail = Vec::new();
 
-        if !target.starts_with(&self.root) {
-            return Err(CoreError::PathOutsideRoot(candidate.to_path_buf()));
+        loop {
+            if let Ok(meta) = std::fs::symlink_metadata(&probe)
+                && meta.file_type().is_symlink()
+            {
+                let canon_link = std::fs::canonicalize(&probe)
+                    .map_err(|_| CoreError::PathOutsideRoot(candidate.to_path_buf()))?;
+                if !canon_link.starts_with(&self.root) {
+                    return Err(CoreError::PathOutsideRoot(candidate.to_path_buf()));
+                }
+                let mut target = canon_link;
+                for part in tail.into_iter().rev() {
+                    target.push(part);
+                }
+                if !target.starts_with(&self.root) {
+                    return Err(CoreError::PathOutsideRoot(candidate.to_path_buf()));
+                }
+                return Ok(target);
+            }
+
+            if probe.exists() {
+                let canon_ancestor = std::fs::canonicalize(&probe)?;
+                if !canon_ancestor.starts_with(&self.root) {
+                    return Err(CoreError::PathOutsideRoot(candidate.to_path_buf()));
+                }
+                let mut target = canon_ancestor;
+                for part in tail.into_iter().rev() {
+                    target.push(part);
+                }
+                if !target.starts_with(&self.root) {
+                    return Err(CoreError::PathOutsideRoot(candidate.to_path_buf()));
+                }
+                return Ok(target);
+            }
+
+            let Some(name) = probe.file_name().map(std::ffi::OsStr::to_os_string) else {
+                return Err(CoreError::PathOutsideRoot(candidate.to_path_buf()));
+            };
+            tail.push(name);
+            if !probe.pop() {
+                return Err(CoreError::PathOutsideRoot(candidate.to_path_buf()));
+            }
         }
-        Ok(target)
     }
 }
 
@@ -81,8 +108,47 @@ mod tests {
         let resolved = safe.resolve(Path::new("sample.fig")).unwrap();
         assert_eq!(resolved, std::fs::canonicalize(&inside_file).unwrap());
 
+        let nested_missing = safe.resolve(Path::new("nested/missing/file.fig")).unwrap();
+        assert_eq!(
+            nested_missing,
+            safe.root().join("nested").join("missing").join("file.fig")
+        );
+
         let err = safe
             .resolve(Path::new("../outside/secret.fig"))
+            .unwrap_err();
+        assert!(matches!(err, CoreError::PathOutsideRoot(_)));
+
+        let outside_nested_err = safe
+            .resolve(Path::new("../outside/no_such_dir/missing.fig"))
+            .unwrap_err();
+        assert!(matches!(outside_nested_err, CoreError::PathOutsideRoot(_)));
+
+        let _ = std::fs::remove_dir_all(&temp_base);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_windows_junction_with_missing_nested_tail() {
+        let temp_base = std::env::temp_dir().join("op-core-safe-root-junction-test");
+        let _ = std::fs::remove_dir_all(&temp_base);
+        let root_dir = temp_base.join("workspace");
+        let outside_dir = temp_base.join("outside");
+        std::fs::create_dir_all(&root_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let junction = root_dir.join("junc");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction)
+            .arg(&outside_dir)
+            .output()
+            .unwrap();
+        assert!(status.status.success(), "mklink /J failed: {status:?}");
+
+        let safe = SafeRoot::new(&root_dir).unwrap();
+        let err = safe
+            .resolve(Path::new("junc/no_such_dir/missing.fig"))
             .unwrap_err();
         assert!(matches!(err, CoreError::PathOutsideRoot(_)));
 

@@ -1,4 +1,13 @@
 use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+pub const PARSE_ERROR: i64 = -32700;
+pub const INVALID_REQUEST: i64 = -32600;
+pub const METHOD_NOT_FOUND: i64 = -32601;
+pub const INVALID_PARAMS: i64 = -32602;
+pub const INTERNAL_ERROR: i64 = -32603;
+
+pub const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct JsonRpcRequest {
@@ -57,4 +66,30 @@ pub struct McpToolDefinition {
     pub name: String,
     pub description: String,
     pub input_schema: serde_json::Value,
+}
+
+#[must_use]
+pub fn tool_result_ok(text: impl Into<String>) -> serde_json::Value {
+    json!({
+        "content": [
+            {
+                "type": "text",
+                "text": text.into(),
+            }
+        ],
+        "isError": false,
+    })
+}
+
+#[must_use]
+pub fn tool_result_err(message: impl Into<String>) -> serde_json::Value {
+    json!({
+        "content": [
+            {
+                "type": "text",
+                "text": message.into(),
+            }
+        ],
+        "isError": true,
+    })
 }

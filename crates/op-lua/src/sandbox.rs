@@ -1,0 +1,566 @@
+use std::error::Error;
+use std::fmt;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+
+use mlua::serde::SerializeOptions;
+use mlua::{
+    Function, HookTriggers, Lua, LuaOptions, LuaSerdeExt, MetaMethod, MultiValue, RegistryKey,
+    StdLib, Table, UserData, UserDataMethods, Value, Variadic, VmState,
+};
+use op_core::{CoreError, DocumentEngine, SafeRoot};
+
+use crate::contract::{PluginError, SandboxLimits};
+
+const INSTRUCTION_STEP: u32 = 256;
+const MAX_PCALL_DEPTH: usize = 64;
+
+const BLOCKED_GLOBALS: &[&str] = &[
+    "io",
+    "os",
+    "package",
+    "debug",
+    "ffi",
+    "require",
+    "dofile",
+    "loadfile",
+    "load",
+    "collectgarbage",
+    "print",
+    "warn",
+];
+
+#[derive(Debug)]
+struct SandboxAbortError(String);
+
+impl fmt::Display for SandboxAbortError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Error for SandboxAbortError {}
+
+#[derive(Debug, Clone)]
+pub(crate) struct SandboxGuard {
+    aborted: Arc<AtomicBool>,
+    max_instructions: u64,
+}
+
+impl SandboxGuard {
+    pub(crate) fn check(&self) -> Result<(), PluginError> {
+        if self.aborted.load(Ordering::Relaxed) {
+            return Err(PluginError::SandboxViolation(format!(
+                "instruction limit exceeded ({})",
+                self.max_instructions
+            )));
+        }
+        Ok(())
+    }
+}
+
+struct ReadOnlyNamespace {
+    label: String,
+    backing: RegistryKey,
+}
+
+impl UserData for ReadOnlyNamespace {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_meta_method(MetaMethod::Index, |lua, this, key: Value| {
+            let table: Table = lua.registry_value(&this.backing)?;
+            table.get::<Value>(key)
+        });
+
+        methods.add_meta_method(
+            MetaMethod::NewIndex,
+            |_lua, this, (key, _val): (Value, Value)| -> mlua::Result<()> {
+                Err(mlua::Error::RuntimeError(format!(
+                    "attempt to mutate read-only `{}` bridge key ({})",
+                    this.label,
+                    key.type_name()
+                )))
+            },
+        );
+
+        methods.add_meta_method(MetaMethod::Pairs, |lua, this, ()| {
+            let table: Table = lua.registry_value(&this.backing)?;
+            let mut items: Vec<(RegistryKey, RegistryKey)> = Vec::new();
+            for pair in table.pairs::<Value, Value>() {
+                let (k, v) = pair?;
+                items.push((lua.create_registry_value(k)?, lua.create_registry_value(v)?));
+            }
+            let mut idx = 0usize;
+            let iter = lua.create_function_mut(move |lua, ()| {
+                if let Some((k_ref, v_ref)) = items.get(idx) {
+                    idx += 1;
+                    let k: Value = lua.registry_value(k_ref)?;
+                    let v: Value = lua.registry_value(v_ref)?;
+                    Ok(MultiValue::from_vec(vec![k, v]))
+                } else {
+                    Ok(MultiValue::new())
+                }
+            })?;
+            Ok((iter, Value::Nil, Value::Nil))
+        });
+    }
+}
+
+pub(crate) fn create_sandboxed_vm(
+    engine: &Arc<dyn DocumentEngine>,
+    safe_root: &SafeRoot,
+    limits: SandboxLimits,
+) -> Result<(Lua, SandboxGuard), PluginError> {
+    let lua = Lua::new_with(
+        StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8,
+        LuaOptions::default(),
+    )
+    .map_err(map_lua_error)?;
+
+    let globals = lua.globals();
+    for name in BLOCKED_GLOBALS {
+        globals.set(*name, Value::Nil).map_err(map_lua_error)?;
+    }
+
+    lua.set_memory_limit(limits.max_memory_bytes)
+        .map_err(map_lua_error)?;
+
+    let executed = Arc::new(AtomicU64::new(0));
+    let aborted = Arc::new(AtomicBool::new(false));
+    let max_instructions = limits.max_instructions;
+
+    let hook_aborted = Arc::clone(&aborted);
+    lua.set_hook(
+        HookTriggers::new().every_nth_instruction(INSTRUCTION_STEP),
+        move |_lua, _debug| {
+            if hook_aborted.load(Ordering::Relaxed) {
+                return Err(mlua::Error::external(SandboxAbortError(format!(
+                    "instruction limit exceeded ({max_instructions})"
+                ))));
+            }
+            let total = executed.fetch_add(u64::from(INSTRUCTION_STEP), Ordering::Relaxed)
+                + u64::from(INSTRUCTION_STEP);
+            if total > max_instructions {
+                hook_aborted.store(true, Ordering::Relaxed);
+                return Err(mlua::Error::external(SandboxAbortError(format!(
+                    "instruction limit exceeded ({max_instructions})"
+                ))));
+            }
+            Ok(VmState::Continue)
+        },
+    )
+    .map_err(map_lua_error)?;
+
+    register_hardened_pcall(&lua, &aborted, max_instructions)?;
+    register_op_bridge(&lua, engine, safe_root)?;
+
+    Ok((
+        lua,
+        SandboxGuard {
+            aborted,
+            max_instructions,
+        },
+    ))
+}
+
+struct DepthGuard(Arc<AtomicUsize>);
+
+impl Drop for DepthGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+fn is_sandbox_fatal(err: &mlua::Error) -> bool {
+    matches!(
+        inspect_lua_error(err),
+        Some(PluginError::SandboxViolation(_))
+    )
+}
+
+fn format_lua_err_value(lua: &Lua, err: &mlua::Error) -> Value {
+    let msg = err.to_string();
+    lua.create_string(&msg)
+        .map(Value::String)
+        .unwrap_or(Value::Nil)
+}
+
+fn register_hardened_pcall(
+    lua: &Lua,
+    aborted: &Arc<AtomicBool>,
+    max_instructions: u64,
+) -> Result<(), PluginError> {
+    let pcall_depth = Arc::new(AtomicUsize::new(0));
+
+    let pcall_aborted = Arc::clone(aborted);
+    let pcall_depth_ref = Arc::clone(&pcall_depth);
+    let hardened_pcall = lua
+        .create_function(
+            move |lua, (func, args): (Function, Variadic<Value>)| -> mlua::Result<MultiValue> {
+                if pcall_aborted.load(Ordering::Relaxed) {
+                    return Err(mlua::Error::external(SandboxAbortError(format!(
+                        "instruction limit exceeded ({max_instructions})"
+                    ))));
+                }
+                let prev_depth = pcall_depth_ref.fetch_add(1, Ordering::Relaxed);
+                let _guard = DepthGuard(Arc::clone(&pcall_depth_ref));
+                if prev_depth >= MAX_PCALL_DEPTH {
+                    pcall_aborted.store(true, Ordering::Relaxed);
+                    return Err(mlua::Error::external(SandboxAbortError(format!(
+                        "protected call recursion limit exceeded ({MAX_PCALL_DEPTH})"
+                    ))));
+                }
+
+                match func.call::<MultiValue>(args) {
+                    Ok(results) => {
+                        if pcall_aborted.load(Ordering::Relaxed) {
+                            return Err(mlua::Error::external(SandboxAbortError(format!(
+                                "instruction limit exceeded ({max_instructions})"
+                            ))));
+                        }
+                        let mut out = Vec::with_capacity(results.len() + 1);
+                        out.push(Value::Boolean(true));
+                        out.extend(results);
+                        Ok(MultiValue::from_vec(out))
+                    }
+                    Err(err) => {
+                        if pcall_aborted.load(Ordering::Relaxed) || is_sandbox_fatal(&err) {
+                            pcall_aborted.store(true, Ordering::Relaxed);
+                            return Err(err);
+                        }
+                        Ok(MultiValue::from_vec(vec![
+                            Value::Boolean(false),
+                            format_lua_err_value(lua, &err),
+                        ]))
+                    }
+                }
+            },
+        )
+        .map_err(map_lua_error)?;
+
+    let xpcall_aborted = Arc::clone(aborted);
+    let xpcall_depth_ref = Arc::clone(&pcall_depth);
+    let hardened_xpcall = lua
+        .create_function(
+            move |lua,
+                  (func, msgh, args): (Function, Function, Variadic<Value>)|
+                  -> mlua::Result<MultiValue> {
+                if xpcall_aborted.load(Ordering::Relaxed) {
+                    return Err(mlua::Error::external(SandboxAbortError(format!(
+                        "instruction limit exceeded ({max_instructions})"
+                    ))));
+                }
+                let prev_depth = xpcall_depth_ref.fetch_add(1, Ordering::Relaxed);
+                let _guard = DepthGuard(Arc::clone(&xpcall_depth_ref));
+                if prev_depth >= MAX_PCALL_DEPTH {
+                    xpcall_aborted.store(true, Ordering::Relaxed);
+                    return Err(mlua::Error::external(SandboxAbortError(format!(
+                        "protected call recursion limit exceeded ({MAX_PCALL_DEPTH})"
+                    ))));
+                }
+
+                match func.call::<MultiValue>(args) {
+                    Ok(results) => {
+                        if xpcall_aborted.load(Ordering::Relaxed) {
+                            return Err(mlua::Error::external(SandboxAbortError(format!(
+                                "instruction limit exceeded ({max_instructions})"
+                            ))));
+                        }
+                        let mut out = Vec::with_capacity(results.len() + 1);
+                        out.push(Value::Boolean(true));
+                        out.extend(results);
+                        Ok(MultiValue::from_vec(out))
+                    }
+                    Err(err) => {
+                        if xpcall_aborted.load(Ordering::Relaxed) || is_sandbox_fatal(&err) {
+                            xpcall_aborted.store(true, Ordering::Relaxed);
+                            return Err(err);
+                        }
+                        let err_val = format_lua_err_value(lua, &err);
+                        match msgh.call::<Value>(err_val) {
+                            Ok(handled) => {
+                                if xpcall_aborted.load(Ordering::Relaxed) {
+                                    return Err(mlua::Error::external(SandboxAbortError(format!(
+                                        "instruction limit exceeded ({max_instructions})"
+                                    ))));
+                                }
+                                Ok(MultiValue::from_vec(vec![Value::Boolean(false), handled]))
+                            }
+                            Err(handler_err) => {
+                                if xpcall_aborted.load(Ordering::Relaxed)
+                                    || is_sandbox_fatal(&handler_err)
+                                {
+                                    xpcall_aborted.store(true, Ordering::Relaxed);
+                                    return Err(handler_err);
+                                }
+                                Ok(MultiValue::from_vec(vec![
+                                    Value::Boolean(false),
+                                    format_lua_err_value(lua, &handler_err),
+                                ]))
+                            }
+                        }
+                    }
+                }
+            },
+        )
+        .map_err(map_lua_error)?;
+
+    let globals = lua.globals();
+    globals
+        .set("pcall", hardened_pcall)
+        .map_err(map_lua_error)?;
+    globals
+        .set("xpcall", hardened_xpcall)
+        .map_err(map_lua_error)?;
+    Ok(())
+}
+
+pub(crate) fn json_to_lua(lua: &Lua, value: &serde_json::Value) -> Result<Value, PluginError> {
+    if value.is_null() {
+        return Ok(Value::Nil);
+    }
+    let options = SerializeOptions::new()
+        .serialize_none_to_null(false)
+        .serialize_unit_to_null(false);
+    lua.to_value_with(value, options).map_err(map_lua_error)
+}
+
+pub(crate) fn lua_to_json(lua: &Lua, value: Value) -> Result<serde_json::Value, PluginError> {
+    if matches!(value, Value::Nil) {
+        return Ok(serde_json::Value::Null);
+    }
+    lua.from_value(value).map_err(map_lua_error)
+}
+
+pub(crate) fn map_lua_error(err: mlua::Error) -> PluginError {
+    if let Some(mapped) = inspect_lua_error(&err) {
+        return mapped;
+    }
+    PluginError::Lua(err)
+}
+
+fn inspect_lua_error(err: &mlua::Error) -> Option<PluginError> {
+    match err {
+        mlua::Error::MemoryError(msg) => Some(PluginError::SandboxViolation(format!(
+            "memory limit exceeded: {msg}"
+        ))),
+        mlua::Error::ExternalError(ext) => {
+            if let Some(abort) = ext.downcast_ref::<SandboxAbortError>() {
+                return Some(PluginError::SandboxViolation(abort.0.clone()));
+            }
+            if let Some(core_err) = ext.downcast_ref::<CoreError>() {
+                return Some(PluginError::Core(clone_core_error(core_err)));
+            }
+            None
+        }
+        mlua::Error::CallbackError { cause, .. } => inspect_lua_error(cause),
+        _ => None,
+    }
+}
+
+fn clone_core_error(err: &CoreError) -> CoreError {
+    match err {
+        CoreError::PathOutsideRoot(path) => CoreError::PathOutsideRoot(path.clone()),
+        CoreError::InvalidPage { index, page_count } => CoreError::InvalidPage {
+            index: *index,
+            page_count: *page_count,
+        },
+        CoreError::NotFound(msg) => CoreError::NotFound(msg.clone()),
+        CoreError::NotImplemented(msg) => CoreError::NotImplemented(msg),
+        other => CoreError::NotFound(other.to_string()),
+    }
+}
+
+fn extract_doc_target(value: Value) -> mlua::Result<PathBuf> {
+    match value {
+        Value::String(s) => Ok(PathBuf::from(s.to_str()?.to_owned())),
+        Value::Table(table) => {
+            let path: String = table.get("path")?;
+            Ok(PathBuf::from(path))
+        }
+        other => Err(mlua::Error::FromLuaConversionError {
+            from: other.type_name(),
+            to: "string or { path = string }".to_owned(),
+            message: Some("expected file path string or document handle table".to_owned()),
+        }),
+    }
+}
+
+fn resolve_target(safe_root: &SafeRoot, target: Value) -> mlua::Result<PathBuf> {
+    let raw_path = extract_doc_target(target)?;
+    safe_root.resolve(&raw_path).map_err(mlua::Error::external)
+}
+
+fn serialize_result<T: serde::Serialize>(
+    lua: &Lua,
+    res: Result<T, CoreError>,
+) -> mlua::Result<Value> {
+    let val = res.map_err(mlua::Error::external)?;
+    lua.to_value(&val)
+}
+
+fn wrap_readonly_namespace(lua: &Lua, backing: Table, label: &str) -> Result<Value, PluginError> {
+    let key = lua.create_registry_value(backing).map_err(map_lua_error)?;
+    let ud = lua
+        .create_userdata(ReadOnlyNamespace {
+            label: label.to_owned(),
+            backing: key,
+        })
+        .map_err(map_lua_error)?;
+    Ok(Value::UserData(ud))
+}
+
+struct BridgeHandlers {
+    formats: mlua::Function,
+    info: mlua::Function,
+    pages: mlua::Function,
+    tree: mlua::Function,
+    node: mlua::Function,
+    find: mlua::Function,
+    query: mlua::Function,
+    variables: mlua::Function,
+}
+
+fn attach_bridge_handlers(
+    op: &Table,
+    doc: &Table,
+    handlers: &BridgeHandlers,
+) -> Result<(), PluginError> {
+    op.set("formats", handlers.formats.clone())
+        .map_err(map_lua_error)?;
+    op.set("info", handlers.info.clone())
+        .map_err(map_lua_error)?;
+    op.set("pages", handlers.pages.clone())
+        .map_err(map_lua_error)?;
+    op.set("tree", handlers.tree.clone())
+        .map_err(map_lua_error)?;
+    op.set("node", handlers.node.clone())
+        .map_err(map_lua_error)?;
+    op.set("find", handlers.find.clone())
+        .map_err(map_lua_error)?;
+    op.set("query", handlers.query.clone())
+        .map_err(map_lua_error)?;
+    op.set("variables", handlers.variables.clone())
+        .map_err(map_lua_error)?;
+
+    doc.set("open", handlers.info.clone())
+        .map_err(map_lua_error)?;
+    doc.set("pages", handlers.pages.clone())
+        .map_err(map_lua_error)?;
+    doc.set("tree", handlers.tree.clone())
+        .map_err(map_lua_error)?;
+    doc.set("node", handlers.node.clone())
+        .map_err(map_lua_error)?;
+    doc.set("find", handlers.find.clone())
+        .map_err(map_lua_error)?;
+    doc.set("query", handlers.query.clone())
+        .map_err(map_lua_error)?;
+    doc.set("variables", handlers.variables.clone())
+        .map_err(map_lua_error)?;
+    Ok(())
+}
+
+fn register_op_bridge(
+    lua: &Lua,
+    engine: &Arc<dyn DocumentEngine>,
+    safe_root: &SafeRoot,
+) -> Result<(), PluginError> {
+    let op = lua.create_table().map_err(map_lua_error)?;
+    let doc = lua.create_table().map_err(map_lua_error)?;
+
+    let eng = Arc::clone(engine);
+    let formats_fn = lua
+        .create_function(move |lua, ()| lua.to_value(&eng.formats()))
+        .map_err(map_lua_error)?;
+
+    let eng = Arc::clone(engine);
+    let root = safe_root.clone();
+    let info_fn = lua
+        .create_function(move |lua, target: Value| {
+            let resolved = resolve_target(&root, target)?;
+            serialize_result(lua, eng.info(&resolved))
+        })
+        .map_err(map_lua_error)?;
+
+    let eng = Arc::clone(engine);
+    let root = safe_root.clone();
+    let pages_fn = lua
+        .create_function(move |lua, target: Value| {
+            let resolved = resolve_target(&root, target)?;
+            serialize_result(lua, eng.pages(&resolved))
+        })
+        .map_err(map_lua_error)?;
+
+    let eng = Arc::clone(engine);
+    let root = safe_root.clone();
+    let tree_fn = lua
+        .create_function(
+            move |lua, (target, page, depth): (Value, Option<usize>, Option<usize>)| {
+                let resolved = resolve_target(&root, target)?;
+                serialize_result(lua, eng.tree(&resolved, page.unwrap_or(0), depth))
+            },
+        )
+        .map_err(map_lua_error)?;
+
+    let eng = Arc::clone(engine);
+    let root = safe_root.clone();
+    let node_fn = lua
+        .create_function(
+            move |lua, (target, page, id): (Value, Option<usize>, String)| {
+                let resolved = resolve_target(&root, target)?;
+                serialize_result(lua, eng.node(&resolved, page.unwrap_or(0), &id))
+            },
+        )
+        .map_err(map_lua_error)?;
+
+    let eng = Arc::clone(engine);
+    let root = safe_root.clone();
+    let find_fn = lua
+        .create_function(
+            move |lua, (target, query, page): (Value, String, Option<usize>)| {
+                let resolved = resolve_target(&root, target)?;
+                serialize_result(lua, eng.find(&resolved, &query, page))
+            },
+        )
+        .map_err(map_lua_error)?;
+
+    let eng = Arc::clone(engine);
+    let root = safe_root.clone();
+    let query_fn = lua
+        .create_function(
+            move |lua, (target, selector, page): (Value, String, Option<usize>)| {
+                let resolved = resolve_target(&root, target)?;
+                serialize_result(lua, eng.query(&resolved, &selector, page))
+            },
+        )
+        .map_err(map_lua_error)?;
+
+    let eng = Arc::clone(engine);
+    let root = safe_root.clone();
+    let variables_fn = lua
+        .create_function(move |lua, target: Value| {
+            let resolved = resolve_target(&root, target)?;
+            serialize_result(lua, eng.variables(&resolved))
+        })
+        .map_err(map_lua_error)?;
+
+    let handlers = BridgeHandlers {
+        formats: formats_fn,
+        info: info_fn,
+        pages: pages_fn,
+        tree: tree_fn,
+        node: node_fn,
+        find: find_fn,
+        query: query_fn,
+        variables: variables_fn,
+    };
+    attach_bridge_handlers(&op, &doc, &handlers)?;
+    let readonly_doc = wrap_readonly_namespace(lua, doc, "op.doc")?;
+    op.set("doc", readonly_doc).map_err(map_lua_error)?;
+    let readonly_op = wrap_readonly_namespace(lua, op, "op")?;
+
+    lua.globals()
+        .set("op", readonly_op)
+        .map_err(map_lua_error)?;
+    Ok(())
+}
