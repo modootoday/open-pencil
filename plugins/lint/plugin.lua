@@ -137,14 +137,40 @@ local function run_check(input)
   }
 end
 
+local function render_audit_prompt(args)
+  local file = args and args.file or "design.fig"
+  local report = run_check({ file = file, max_depth = args and args.max_depth or DEFAULT_MAX_DEPTH })
+  return string.format(
+    "Review the %d structural lint issue(s) found in `%s` (%d page(s) checked). Propose safe `openpencil patch` renames for any unnamed or duplicate sibling layers.",
+    report.issue_count or 0,
+    file,
+    report.pages_checked or 0
+  )
+end
+
 return {
   name = "lint",
-  version = "0.1.0",
+  version = "0.2.0",
   description = "Inspect .fig pages and layers for common structural lint issues",
+  capabilities = { "doc:read" },
+  hooks = {
+    lint_rules = { "empty-page", "excessive-depth", "unnamed-layer", "duplicate-sibling-name" },
+    prompts = { "audit_layers" },
+  },
   commands = {
     check = {
       description = "Run design lint rules on one or all pages of a .fig document",
       run = run_check,
+    },
+  },
+  prompts = {
+    audit_layers = {
+      description = "Run design lint checks and ask an agent to plan structural fixes",
+      arguments = {
+        { name = "file", description = "Path to the .fig document within workspace root", required = true },
+        { name = "max_depth", description = "Maximum allowed layer depth", required = false },
+      },
+      render = render_audit_prompt,
     },
   },
   tools = {

@@ -267,8 +267,12 @@ end
 
 return {
   name = "tokens",
-  version = "0.1.0",
+  version = "0.2.0",
   description = "Extract .fig variable collections into DTCG, CSS, or Tailwind token skeletons",
+  capabilities = { "doc:read" },
+  hooks = {
+    exporters = { "dtcg", "css", "tailwind" },
+  },
   commands = {
     extract = {
       description = "Extract design tokens from a .fig document in dtcg, css, or tailwind format",

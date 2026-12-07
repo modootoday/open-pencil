@@ -10,7 +10,9 @@ use clap::{Parser, Subcommand};
 use op_core::{
     CoreError, DocumentEngine, FigDocumentEngine, MockDocumentEngine, PatchOp, RgbaColor, SafeRoot,
 };
-use op_lua::{LuaPluginHost, MockPluginHost, PluginHostApi, SandboxLimits};
+use op_lua::{
+    LuaPluginHost, MockPluginHost, PluginHostApi, SandboxLimits, verify_lockfile, write_lockfile,
+};
 
 pub use error::CliError;
 pub use op_mcp::McpServer;
@@ -193,6 +195,18 @@ pub enum PluginCommand {
         #[arg(long, default_value = "{}")]
         input: String,
     },
+    /// Verify Lua plugin manifests against SHA-256 checksums in plugins.lock
+    Verify {
+        /// Path to lockfile relative to workspace root
+        #[arg(long, default_value = "plugins.lock")]
+        lockfile: PathBuf,
+    },
+    /// Write or update plugins.lock from the discovered plugins directory
+    Lock {
+        /// Output lockfile path relative to workspace root
+        #[arg(long, default_value = "plugins.lock")]
+        lockfile: PathBuf,
+    },
 }
 
 /// Execute a parsed CLI invocation using the default mock backends.
@@ -343,7 +357,7 @@ pub fn execute_with<D: DocumentEngine, P: PluginHostApi>(
             }
             format::render_output(cli.json, &report, format::format_lint)
         }
-        Command::Plugin { action } => execute_plugin(cli.json, action, plugins),
+        Command::Plugin { action } => execute_plugin(cli, action, plugins),
         Command::Mcp => Err(CliError::McpStdioRequired),
     }
 }
@@ -572,15 +586,19 @@ fn build_lint_fix_ops<D: DocumentEngine>(
     Ok(ops)
 }
 
+fn resolve_plugins_dir(cli: &Cli, safe_root: &SafeRoot) -> Result<PathBuf, CliError> {
+    Ok(safe_root.resolve(&cli.plugins_dir)?)
+}
+
 fn execute_plugin<P: PluginHostApi>(
-    json: bool,
+    cli: &Cli,
     action: &PluginCommand,
     plugins: &P,
 ) -> Result<String, CliError> {
     match action {
         PluginCommand::List => {
             let list = plugins.list_plugins();
-            format::render_output(json, &list, |items| format::format_plugins(items))
+            format::render_output(cli.json, &list, |items| format::format_plugins(items))
         }
         PluginCommand::Run {
             plugin,
@@ -595,6 +613,20 @@ fn execute_plugin<P: PluginHostApi>(
             let input_json: serde_json::Value = serde_json::from_str(input)?;
             let output = plugins.eval_script(code, input_json)?;
             format::format_json_value(&output)
+        }
+        PluginCommand::Verify { lockfile } => {
+            let safe_root = SafeRoot::new(&cli.root)?;
+            let plugins_dir = resolve_plugins_dir(cli, &safe_root)?;
+            let lock_path = safe_root.resolve(lockfile)?;
+            let report = verify_lockfile(&plugins_dir, &lock_path)?;
+            format::render_output(cli.json, &report, format::format_lock_verify)
+        }
+        PluginCommand::Lock { lockfile } => {
+            let safe_root = SafeRoot::new(&cli.root)?;
+            let plugins_dir = resolve_plugins_dir(cli, &safe_root)?;
+            let lock_path = safe_root.resolve(lockfile)?;
+            let report = write_lockfile(&plugins_dir, &lock_path)?;
+            format::render_output(cli.json, &report, format::format_lock_write)
         }
     }
 }

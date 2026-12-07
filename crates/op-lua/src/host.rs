@@ -7,9 +7,12 @@ use mlua::{Function, Lua, Table, Value};
 use op_core::{DocumentEngine, SafeRoot};
 
 use crate::contract::{
-    PluginCommandSpec, PluginError, PluginHostApi, PluginMeta, PluginToolSpec, SandboxLimits,
+    PluginCapability, PluginCommandSpec, PluginError, PluginHooksSpec, PluginHostApi, PluginMeta,
+    PluginPromptArg, PluginPromptMessage, PluginPromptSpec, PluginToolSpec, SandboxLimits,
 };
-use crate::sandbox::{SandboxGuard, create_sandboxed_vm, json_to_lua, lua_to_json, map_lua_error};
+use crate::sandbox::{
+    attach_instruction_hook, create_sandboxed_vm, json_to_lua, lua_to_json, map_lua_error,
+};
 
 #[derive(Debug, Clone)]
 struct RegisteredPlugin {
@@ -103,8 +106,8 @@ impl LuaPluginHost {
         })
     }
 
-    fn create_vm(&self) -> Result<(Lua, SandboxGuard), PluginError> {
-        create_sandboxed_vm(&self.engine, &self.safe_root, self.limits)
+    fn create_vm(&self, capabilities: &[PluginCapability]) -> Result<Lua, PluginError> {
+        create_sandboxed_vm(&self.engine, &self.safe_root, self.limits, capabilities)
     }
 
     fn load_plugin_table(
@@ -140,6 +143,13 @@ impl PluginHostApi for LuaPluginHost {
             .collect()
     }
 
+    fn list_prompts(&self) -> Vec<PluginPromptSpec> {
+        self.plugins
+            .iter()
+            .flat_map(|p| p.meta.prompts.iter().cloned())
+            .collect()
+    }
+
     fn run_command(
         &self,
         plugin: &str,
@@ -159,7 +169,8 @@ impl PluginHostApi for LuaPluginHost {
             });
         }
 
-        let (lua, guard) = self.create_vm()?;
+        let lua = self.create_vm(&entry.meta.capabilities)?;
+        let (_hook_guard, guard) = attach_instruction_hook(&lua, self.limits.max_instructions)?;
         let manifest = self.load_plugin_table(&lua, entry)?;
         guard.check()?;
         let commands: Table = manifest.get("commands").map_err(map_lua_error)?;
@@ -189,7 +200,8 @@ impl PluginHostApi for LuaPluginHost {
             })
             .ok_or_else(|| PluginError::ToolNotFound(full_name.to_owned()))?;
 
-        let (lua, guard) = self.create_vm()?;
+        let lua = self.create_vm(&entry.meta.capabilities)?;
+        let (_hook_guard, guard) = attach_instruction_hook(&lua, self.limits.max_instructions)?;
         let manifest = self.load_plugin_table(&lua, entry)?;
         guard.check()?;
         let tools: Table = manifest.get("tools").map_err(map_lua_error)?;
@@ -202,12 +214,46 @@ impl PluginHostApi for LuaPluginHost {
         lua_to_json(&lua, result)
     }
 
+    fn get_prompt(
+        &self,
+        full_name: &str,
+        args: serde_json::Value,
+    ) -> Result<Vec<PluginPromptMessage>, PluginError> {
+        let (entry, prompt_spec) = self
+            .plugins
+            .iter()
+            .find_map(|p| {
+                p.meta
+                    .prompts
+                    .iter()
+                    .find(|prompt| prompt.full_name == full_name)
+                    .map(|prompt| (p, prompt))
+            })
+            .ok_or_else(|| PluginError::PromptNotFound(full_name.to_owned()))?;
+
+        let lua = self.create_vm(&entry.meta.capabilities)?;
+        let (_hook_guard, guard) = attach_instruction_hook(&lua, self.limits.max_instructions)?;
+        let manifest = self.load_plugin_table(&lua, entry)?;
+        guard.check()?;
+        let prompts: Table = manifest.get("prompts").map_err(map_lua_error)?;
+        let prompt_table: Table = prompts
+            .get(prompt_spec.prompt.as_str())
+            .map_err(map_lua_error)?;
+        let render_fn: Function = prompt_table.get("render").map_err(map_lua_error)?;
+
+        let lua_args = json_to_lua(&lua, &args)?;
+        let result: Value = render_fn.call(lua_args).map_err(map_lua_error)?;
+        guard.check()?;
+        parse_rendered_prompt_messages(&lua, result, &prompt_spec.full_name)
+    }
+
     fn eval_script(
         &self,
         code: &str,
         input: serde_json::Value,
     ) -> Result<serde_json::Value, PluginError> {
-        let (lua, guard) = self.create_vm()?;
+        let lua = self.create_vm(&[PluginCapability::DocRead])?;
+        let (_hook_guard, guard) = attach_instruction_hook(&lua, self.limits.max_instructions)?;
         let lua_input = json_to_lua(&lua, &input)?;
         lua.globals()
             .set("INPUT", lua_input)
@@ -229,7 +275,8 @@ fn parse_plugin_manifest(
     source: &str,
     chunk_name: &str,
 ) -> Result<PluginMeta, PluginError> {
-    let (lua, guard) = create_sandboxed_vm(engine, safe_root, limits)?;
+    let lua = create_sandboxed_vm(engine, safe_root, limits, &[])?;
+    let (_hook_guard, guard) = attach_instruction_hook(&lua, limits.max_instructions)?;
     let value: Value = lua
         .load(source)
         .set_name(chunk_name)
@@ -250,15 +297,21 @@ fn parse_plugin_manifest(
     let version = require_non_empty_string(&table, "version", chunk_name)?;
     let description = require_non_empty_string(&table, "description", chunk_name)?;
 
+    let capabilities = parse_capabilities(&table, chunk_name)?;
+    let hooks = parse_hooks(&table, chunk_name)?;
     let commands = parse_commands(&table, chunk_name)?;
     let tools = parse_tools(&lua, &table, &name, chunk_name)?;
+    let prompts = parse_prompts(&table, &name, chunk_name)?;
 
     Ok(PluginMeta {
         name,
         version,
         description,
+        capabilities,
+        hooks,
         commands,
         tools,
+        prompts,
     })
 }
 
@@ -412,6 +465,171 @@ fn parse_tools(
             tool: tool_name,
             description,
             input_schema,
+        });
+    }
+    specs.sort_by(|a, b| a.full_name.cmp(&b.full_name));
+    Ok(specs)
+}
+
+fn parse_rendered_prompt_messages(
+    lua: &Lua,
+    value: Value,
+    context: &str,
+) -> Result<Vec<PluginPromptMessage>, PluginError> {
+    match value {
+        Value::String(text) => Ok(vec![PluginPromptMessage {
+            role: "user".to_owned(),
+            content: text
+                .to_str()
+                .map_err(|err| {
+                    PluginError::InvalidManifest(format!("{context}: invalid UTF-8 prompt: {err}"))
+                })?
+                .to_owned(),
+        }]),
+        Value::Table(_) => {
+            let json = lua_to_json(lua, value)?;
+            serde_json::from_value::<Vec<PluginPromptMessage>>(json).map_err(|err| {
+                PluginError::InvalidManifest(format!(
+                    "{context}: prompt render must return string or message array: {err}"
+                ))
+            })
+        }
+        other => Err(PluginError::InvalidManifest(format!(
+            "{context}: prompt render returned unsupported type {}",
+            other.type_name()
+        ))),
+    }
+}
+
+fn parse_capabilities(
+    manifest: &Table,
+    context: &str,
+) -> Result<Vec<PluginCapability>, PluginError> {
+    let Some(caps_table) = optional_table(manifest, "capabilities", context)? else {
+        return Ok(Vec::new());
+    };
+    let mut caps = Vec::new();
+    for item in caps_table.sequence_values::<Value>() {
+        let Value::String(raw) = item.map_err(map_lua_error)? else {
+            return Err(PluginError::InvalidManifest(format!(
+                "{context}: `capabilities` entries must be strings"
+            )));
+        };
+        let cap_str = raw.to_str().map_err(|err| {
+            PluginError::InvalidManifest(format!("{context}: invalid capability string: {err}"))
+        })?;
+        let parsed = PluginCapability::parse(&cap_str)?;
+        if !caps.contains(&parsed) {
+            caps.push(parsed);
+        }
+    }
+    caps.sort();
+    Ok(caps)
+}
+
+fn parse_string_list(
+    table: &Table,
+    field: &str,
+    context: &str,
+) -> Result<Vec<String>, PluginError> {
+    let Some(list_table) = optional_table(table, field, context)? else {
+        return Ok(Vec::new());
+    };
+    let mut items = Vec::new();
+    for val in list_table.sequence_values::<Value>() {
+        let Value::String(s) = val.map_err(map_lua_error)? else {
+            return Err(PluginError::InvalidManifest(format!(
+                "{context}: `{field}` items must be strings"
+            )));
+        };
+        items.push(
+            s.to_str()
+                .map_err(|err| {
+                    PluginError::InvalidManifest(format!(
+                        "{context}: invalid UTF-8 `{field}`: {err}"
+                    ))
+                })?
+                .to_owned(),
+        );
+    }
+    Ok(items)
+}
+
+fn parse_hooks(manifest: &Table, context: &str) -> Result<PluginHooksSpec, PluginError> {
+    let Some(hooks_table) = optional_table(manifest, "hooks", context)? else {
+        return Ok(PluginHooksSpec::default());
+    };
+    let hook_ctx = format!("{context}:hooks");
+    Ok(PluginHooksSpec {
+        lint_rules: parse_string_list(&hooks_table, "lint_rules", &hook_ctx)?,
+        analyzers: parse_string_list(&hooks_table, "analyzers", &hook_ctx)?,
+        exporters: parse_string_list(&hooks_table, "exporters", &hook_ctx)?,
+        transforms: parse_string_list(&hooks_table, "transforms", &hook_ctx)?,
+        prompts: parse_string_list(&hooks_table, "prompts", &hook_ctx)?,
+    })
+}
+
+fn parse_prompts(
+    manifest: &Table,
+    plugin_name: &str,
+    context: &str,
+) -> Result<Vec<PluginPromptSpec>, PluginError> {
+    let Some(prompts_table) = optional_table(manifest, "prompts", context)? else {
+        return Ok(Vec::new());
+    };
+    let mut specs = Vec::new();
+    for pair in prompts_table.pairs::<Value, Value>() {
+        let (key, val) = pair.map_err(map_lua_error)?;
+        let Value::String(prompt_str) = key else {
+            return Err(PluginError::InvalidManifest(format!(
+                "{context}: prompt name must be a string"
+            )));
+        };
+        let prompt_name = prompt_str
+            .to_str()
+            .map_err(|err| {
+                PluginError::InvalidManifest(format!("{context}: invalid prompt name: {err}"))
+            })?
+            .to_owned();
+        validate_identifier(&prompt_name, "prompt", context)?;
+
+        let Value::Table(prompt_table) = val else {
+            return Err(PluginError::InvalidManifest(format!(
+                "{context}: prompt `{prompt_name}` must be a table"
+            )));
+        };
+        let prompt_ctx = format!("{context}:prompts.{prompt_name}");
+        let description = require_non_empty_string(&prompt_table, "description", &prompt_ctx)?;
+        require_function(&prompt_table, "render", &prompt_ctx)?;
+
+        let mut arguments = Vec::new();
+        if let Some(args_table) = optional_table(&prompt_table, "arguments", &prompt_ctx)? {
+            for item in args_table.sequence_values::<Value>() {
+                let Value::Table(arg_table) = item.map_err(map_lua_error)? else {
+                    return Err(PluginError::InvalidManifest(format!(
+                        "{prompt_ctx}: argument entry must be a table"
+                    )));
+                };
+                let arg_name = require_identifier(&arg_table, "name", &prompt_ctx)?;
+                let arg_desc = require_non_empty_string(&arg_table, "description", &prompt_ctx)?;
+                let required = arg_table
+                    .get::<Option<bool>>("required")
+                    .map_err(map_lua_error)?
+                    .unwrap_or(false);
+                arguments.push(PluginPromptArg {
+                    name: arg_name,
+                    description: arg_desc,
+                    required,
+                });
+            }
+        }
+
+        specs.push(PluginPromptSpec {
+            plugin: plugin_name.to_owned(),
+            full_name: format!("plugin:{plugin_name}:{prompt_name}"),
+            prompt: prompt_name,
+            description,
+            arguments,
         });
     }
     specs.sort_by(|a, b| a.full_name.cmp(&b.full_name));
@@ -813,6 +1031,148 @@ mod tests {
             LuaPluginHost::discover(&dup_dir, engine, safe_root, SandboxLimits::default())
                 .unwrap_err();
         assert!(matches!(dup_err, PluginError::InvalidManifest(_)));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn hook_guard_removes_instruction_hook_across_errors_and_unwind() {
+        let root = temp_workspace("hook-guard");
+        let engine: Arc<dyn DocumentEngine> = Arc::new(MockDocumentEngine);
+        let safe_root = SafeRoot::new(&root).unwrap();
+        let limits = SandboxLimits {
+            max_memory_bytes: 32 * 1024 * 1024,
+            max_instructions: 10_000,
+        };
+        let lua =
+            create_sandboxed_vm(&engine, &safe_root, limits, &[PluginCapability::DocRead]).unwrap();
+
+        // 1. Instruction hook removes cleanly after normal evaluation and after Lua errors.
+        {
+            let (_guard, _) = attach_instruction_hook(&lua, limits.max_instructions).unwrap();
+            let err = lua.load("error('boom')").exec().unwrap_err();
+            assert!(err.to_string().contains("boom"));
+        }
+
+        // 2. Instruction hook also removes cleanly across Rust panic unwinds.
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (_guard, _) = attach_instruction_hook(&lua, limits.max_instructions).unwrap();
+            panic!("simulated host unwind");
+        }));
+        assert!(panicked.is_err());
+
+        // 3. Re-using the same VM succeeds without stale hook aborts.
+        {
+            let (_guard, guard) = attach_instruction_hook(&lua, limits.max_instructions).unwrap();
+            let val: i64 = lua
+                .load("local s = 0; for i = 1, 20 do s = s + i end; return s")
+                .eval()
+                .unwrap();
+            guard.check().unwrap();
+            assert_eq!(val, 210);
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn enforces_fail_closed_plugin_capabilities_and_renders_prompts() {
+        let root = temp_workspace("capabilities-and-prompts");
+        let plugins_dir = root.join("plugins");
+
+        let no_cap_dir = plugins_dir.join("nocap");
+        std::fs::create_dir_all(&no_cap_dir).unwrap();
+        std::fs::write(
+            no_cap_dir.join("plugin.lua"),
+            r#"
+            return {
+              name = "nocap",
+              version = "0.1.0",
+              description = "No capabilities declared",
+              commands = {
+                read_try = {
+                  description = "Attempt doc read",
+                  run = function() return op.info("demo.fig") end,
+                },
+                patch_try = {
+                  description = "Attempt doc patch",
+                  run = function() return op.patch("demo.fig", { { op = "rename_node", node_id = "1:2", name = "X" } }) end,
+                },
+              },
+            }
+            "#,
+        )
+        .unwrap();
+
+        let rw_dir = plugins_dir.join("editor");
+        std::fs::create_dir_all(&rw_dir).unwrap();
+        std::fs::write(
+            rw_dir.join("plugin.lua"),
+            r#"
+            return {
+              name = "editor",
+              version = "0.1.0",
+              description = "Read and patch capability plugin",
+              capabilities = { "doc:read", "doc:patch" },
+              hooks = {
+                transforms = { "rename" },
+                prompts = { "review" },
+              },
+              commands = {
+                patch_dry = {
+                  description = "Run dry-run patch",
+                  run = function(input)
+                    return op.patch("demo.fig", { { op = "rename_node", node_id = "1:2", name = input.name } }, { dry_run = true })
+                  end,
+                },
+              },
+              prompts = {
+                review = {
+                  description = "Summarize a page for review",
+                  arguments = {
+                    { name = "file", description = "Target .fig file", required = true },
+                  },
+                  render = function(args)
+                    return "Review " .. tostring(args.file)
+                  end,
+                },
+              },
+            }
+            "#,
+        )
+        .unwrap();
+
+        let engine: Arc<dyn DocumentEngine> = Arc::new(MockDocumentEngine);
+        let safe_root = SafeRoot::new(&root).unwrap();
+        let host =
+            LuaPluginHost::discover(&plugins_dir, engine, safe_root, SandboxLimits::default())
+                .unwrap();
+
+        let read_err = host
+            .run_command("nocap", "read_try", json!({}))
+            .unwrap_err();
+        assert!(matches!(read_err, PluginError::SandboxViolation(_)));
+
+        let patch_err = host
+            .run_command("nocap", "patch_try", json!({}))
+            .unwrap_err();
+        assert!(matches!(patch_err, PluginError::SandboxViolation(_)));
+
+        let patch_ok = host
+            .run_command("editor", "patch_dry", json!({ "name": "NextCard" }))
+            .unwrap();
+        assert_eq!(patch_ok["dry_run"], json!(true));
+        assert_eq!(patch_ok["changed_count"], json!(1));
+
+        let prompts = host.list_prompts();
+        assert_eq!(prompts.len(), 1);
+        assert_eq!(prompts[0].full_name, "plugin:editor:review");
+        let messages = host
+            .get_prompt("plugin:editor:review", json!({ "file": "demo.fig" }))
+            .unwrap();
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].role, "user");
+        assert_eq!(messages[0].content, "Review demo.fig");
 
         let _ = std::fs::remove_dir_all(&root);
     }

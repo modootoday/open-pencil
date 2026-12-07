@@ -1,7 +1,8 @@
 return {
   name = "hello",
-  version = "0.1.0",
+  version = "0.2.0",
   description = "Example OpenPencil Lua 5.4 plugin",
+  capabilities = { "doc:read" },
   commands = {
     summary = {
       description = "Return supported formats summary",

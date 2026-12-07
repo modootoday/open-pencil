@@ -43,15 +43,19 @@ Version 0.1.0. Target architecture on `modootoday/main` replacing the 67-workspa
 ### 3. Lua 5.4 Sandbox & Plugin Contract
 
 3. **Fail-closed standard library**: Instantiate Lua 5.4 via `mlua` allowing ONLY `StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8`. `io`, `os`, `package`, `debug`, and `ffi` MUST remain absent (`nil`).
-4. **Bounded execution**: Enforce default `32 MiB` memory limit (`lua.set_memory_limit`) and instruction-count hook/fuel ceiling per invocation to prevent infinite loops or OOM DoS from untrusted plugins.
-5. **Capability-gated host bridge (`op`)**:
+4. **Bounded execution & RAII hook cleanup**: Enforce default `32 MiB` memory limit (`lua.set_memory_limit`) and instruction-count hook/fuel ceiling via an RAII `HookGuard` (`remove_hook()` on `Drop`) so hooks never leak across normal returns, Lua errors, or Rust unwinds.
+5. **Capability-gated host bridge (`op`) & `meta/op.d.lua`**:
+   - Plugins declare explicit capabilities (`capabilities = { "doc:read" }`, optional `"doc:patch"`). Undeclared capability access fails closed (`SandboxViolation`).
    - `op.formats()` -> list supported formats
-   - `op.doc.open(path)` -> opens a `.fig` file strictly inside `SafeRoot` returning an opaque handle or structured summary
-   - `op.doc.pages(handle)`, `op.doc.tree(handle, page, depth)`, `op.doc.find(handle, query)`, `op.doc.variables(handle)`
-6. **Manifest convention (`plugins/<name>/plugin.lua`)**:
-   - Returns `{ name, version, description, commands = { ... }, tools = { ... } }`.
+   - `op.doc.open(path)`, `op.doc.pages(handle)`, `op.doc.tree(handle, page, depth)`, `op.doc.node(...)`, `op.doc.find(...)`, `op.doc.query(...)`, `op.doc.variables(handle)` (`"doc:read"`)
+   - `op.patch(path, ops, opts)` / `op.doc.patch(...)` (`"doc:patch"`)
+   - LuaCATS `---@meta` stubs in `meta/op.d.lua` are auto-generated from Rust host definitions and verified against drift in CI.
+6. **Manifest & Integrity Pinning (`plugins/<name>/plugin.lua`, `plugins.lock`)**:
+   - Returns `{ name, version, description, capabilities = { ... }, hooks = { lint_rules, analyzers, exporters, transforms, prompts }, commands = { ... }, tools = { ... }, prompts = { ... } }`.
    - `commands.<cmd>` registers `openpencil plugin run <name> <cmd>`.
    - `tools.<tool>` registers dynamic MCP tool `plugin:<name>:<tool>` with JSON Schema `input_schema` into `op-mcp`.
+   - `prompts.<prompt>` registers MCP prompts (`prompts/list`, `prompts/get`).
+   - `plugins.lock` pins SHA-256 hashes of every `plugins/<name>/plugin.lua`, checked via `openpencil plugin verify`.
 
 ### 4. Strict Rust Quality & Binary Hygiene
 

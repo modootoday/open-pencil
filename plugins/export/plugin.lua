@@ -253,8 +253,12 @@ end
 
 return {
   name = "export",
-  version = "0.1.0",
+  version = "0.2.0",
   description = "Export .fig page node trees into deterministic Markdown, JSX, or HTML outlines",
+  capabilities = { "doc:read" },
+  hooks = {
+    exporters = { "markdown", "jsx", "html" },
+  },
   commands = {
     outline = {
       description = "Render a .fig page structure as markdown, jsx, or html",

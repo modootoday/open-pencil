@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "plugins": [
+    {
+      "name": "analyze",
+      "path": "plugins/analyze/plugin.lua",
+      "sha256": "c2bb8c2aabd2566ca12ef078498624fc0035174855dd7f9586f4a27162f7eca7"
+    },
+    {
+      "name": "export",
+      "path": "plugins/export/plugin.lua",
+      "sha256": "89e3db7bf59ce4735777c8bbc0433e7289da85d0080ebdf4a8dd2485bee8c331"
+    },
+    {
+      "name": "hello",
+      "path": "plugins/hello/plugin.lua",
+      "sha256": "3413580e18c40cd5c339ce45493c02f86aed01125caaf1df6f6eeabb4228d729"
+    },
+    {
+      "name": "lint",
+      "path": "plugins/lint/plugin.lua",
+      "sha256": "978bc768eb8fe3ae8045a0d21ad30624cf9c1bf9afc55f03235a8b995f3be3e2"
+    },
+    {
+      "name": "tokens",
+      "path": "plugins/tokens/plugin.lua",
+      "sha256": "46c1ce91e55f9fa84f4ac1d13e25ceac56035eb036f406727ade423fcf1b6d1b"
+    }
+  ]
+}

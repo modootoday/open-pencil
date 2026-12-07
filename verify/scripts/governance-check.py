@@ -20,9 +20,9 @@ CC_HEADER_RE = re.compile(
 )
 FORBIDDEN_TRAILER_RE = re.compile(r"(?im)^Co-authored-by:.*(?:claude|anthropic|openai|gemini|copilot|gpt)")
 
-WATCHED_PREFIXES = (".spec/", ".agents/", ".github/", ".arks/profiles/", "crates/", "plugins/", "verify/")
-WATCHED_EXACT = {"AGENTS.md", "README.md", "spec.toml"}
-TEXT_SUFFIXES = {".md", ".yml", ".yaml", ".json", ".toml", ".py", ".rs", ".lua", ".txt"}
+WATCHED_PREFIXES = (".spec/", ".agents/", ".github/", ".arks/profiles/", "crates/", "meta/", "plugins/", "verify/")
+WATCHED_EXACT = {"AGENTS.md", "README.md", "spec.toml", "plugins.lock"}
+TEXT_SUFFIXES = {".md", ".yml", ".yaml", ".json", ".toml", ".py", ".rs", ".lua", ".txt", ".lock"}
 
 
 def git_tracked_files() -> list[str]:

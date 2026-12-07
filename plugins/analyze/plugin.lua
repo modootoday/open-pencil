@@ -106,14 +106,42 @@ local function run_summary(input)
   }
 end
 
+local function render_review_prompt(args)
+  local file = args and args.file or "design.fig"
+  local summary = run_summary({ file = file, page = args and args.page or nil })
+  return string.format(
+    "Analyze `%s`: %d node(s) across %d page(s), max depth %d, %d variable(s). Highlight hierarchy complexity and token coverage gaps.",
+    file,
+    summary.node_count or 0,
+    #(summary.pages or {}),
+    summary.max_depth or 0,
+    summary.variables and summary.variables.variable_count or 0
+  )
+end
+
 return {
   name = "analyze",
-  version = "0.1.0",
+  version = "0.2.0",
   description = "Aggregate node counts, layer kind histograms, depth metrics, and variable stats",
+  capabilities = { "doc:read" },
+  hooks = {
+    analyzers = { "structure", "kinds", "depth", "variables" },
+    prompts = { "design_review" },
+  },
   commands = {
     summary = {
       description = "Compute structural and variable summary metrics for a .fig document",
       run = run_summary,
+    },
+  },
+  prompts = {
+    design_review = {
+      description = "Generate an architecture and token coverage prompt from .fig metrics",
+      arguments = {
+        { name = "file", description = "Path to the .fig document within workspace root", required = true },
+        { name = "page", description = "Optional 0-based page index", required = false },
+      },
+      render = render_review_prompt,
     },
   },
   tools = {

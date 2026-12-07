@@ -26,6 +26,7 @@ miniz_oxide = "0.9.1"
 rawzip = "0.5.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10.9"
 thiserror = "2"
 
 [workspace.lints.clippy]
