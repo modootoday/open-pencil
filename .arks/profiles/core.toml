@@ -5,6 +5,7 @@ include = [
   "rust-toolchain.toml",
   "clippy.toml",
   "rustfmt.toml",
-  "crates/op-core/**",
+  "crates/**",
+  "verify/fixtures/**",
 ]
 exclude = ["target/**"]

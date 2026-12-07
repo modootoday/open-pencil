@@ -1,10 +1,13 @@
 use std::path::Path;
 
 use crate::contract::{
-    CoreError, DiffEntry, DiffReport, DocumentEngine, DocumentInfo, LayerMatch, NodeSummary,
-    PageSummary, PageTree, VariableCollectionSummary, VariableSummary, VariablesSummary,
+    AutoLayoutSummary, ComponentSummary, CoreError, DiffEntry, DiffReport, DocumentEngine,
+    DocumentInfo, FontSummary, LayerBindingSummary, LayerMatch, NodeBounds, NodeDetail,
+    NodeDiffReport, NodeSummary, PageSummary, PageTree, PaintSummary, ResolvedCollectionSummary,
+    ResolvedLiteral, ResolvedVariableEntry, ResolvedVariablesReport, SpecSummary, TextStyleSummary,
+    VariableCollectionSummary, VariableModeSummary, VariableSummary, VariablesSummary,
 };
-use crate::patch::{PatchOp, PatchRecordChange, PatchReport};
+use crate::patch::{PatchOp, PatchRecordChange, PatchReport, RgbaColor};
 
 #[derive(Debug, Default, Clone)]
 pub struct MockDocumentEngine;
@@ -186,6 +189,212 @@ impl DocumentEngine for MockDocumentEngine {
             changed_count: changes.len(),
             changes,
         })
+    }
+
+    fn node_detail(
+        &self,
+        _path: &Path,
+        page_index: usize,
+        node_id: &str,
+    ) -> Result<NodeDetail, CoreError> {
+        if page_index > 0 {
+            return Err(CoreError::InvalidPage {
+                index: page_index,
+                page_count: 1,
+            });
+        }
+        if node_id == "1:2" {
+            return Ok(mock_card_detail());
+        }
+        Err(CoreError::NotFound(node_id.to_owned()))
+    }
+
+    fn page_details(
+        &self,
+        _path: &Path,
+        page_index: usize,
+        max_depth: Option<usize>,
+    ) -> Result<Vec<NodeDetail>, CoreError> {
+        if page_index > 0 {
+            return Err(CoreError::InvalidPage {
+                index: page_index,
+                page_count: 1,
+            });
+        }
+        let mut nodes = vec![NodeDetail {
+            id: "0:1".to_owned(),
+            name: "Page 1".to_owned(),
+            kind: "CANVAS".to_owned(),
+            depth: 0,
+            child_count: 1,
+            visible: true,
+            opacity: 1.0,
+            bounds: None,
+            corner_radius: None,
+            fills: Vec::new(),
+            strokes: Vec::new(),
+            stroke_weight: None,
+            effect_count: 0,
+            text: None,
+            layout: None,
+            bound_variables: Vec::new(),
+        }];
+        if max_depth.is_none_or(|d| d >= 1) {
+            nodes.push(mock_card_detail());
+        }
+        Ok(nodes)
+    }
+
+    fn resolved_variables(
+        &self,
+        _path: &Path,
+        mode: Option<&str>,
+    ) -> Result<ResolvedVariablesReport, CoreError> {
+        Ok(ResolvedVariablesReport {
+            mode: mode.map(ToOwned::to_owned),
+            collections: vec![ResolvedCollectionSummary {
+                id: "col:1".to_owned(),
+                name: "Tokens".to_owned(),
+                default_mode_id: "mode:1".to_owned(),
+                modes: vec![VariableModeSummary {
+                    id: "mode:1".to_owned(),
+                    name: "Default".to_owned(),
+                }],
+            }],
+            variables: vec![ResolvedVariableEntry {
+                id: "var:1".to_owned(),
+                name: "surface/primary".to_owned(),
+                collection_id: "col:1".to_owned(),
+                value_type: "COLOR".to_owned(),
+                mode_id: mode.unwrap_or("mode:1").to_owned(),
+                resolved: Some(ResolvedLiteral::Color(RgbaColor {
+                    r: 1.0,
+                    g: 1.0,
+                    b: 1.0,
+                    a: 1.0,
+                })),
+                alias_target: None,
+            }],
+        })
+    }
+
+    fn components(&self, _path: &Path) -> Result<Vec<ComponentSummary>, CoreError> {
+        Ok(vec![ComponentSummary {
+            id: "1:2".to_owned(),
+            name: "Card".to_owned(),
+            page_index: 0,
+            kind: "FRAME".to_owned(),
+            variant_count: 0,
+        }])
+    }
+
+    fn bindings(
+        &self,
+        _path: &Path,
+        page_index: Option<usize>,
+    ) -> Result<Vec<LayerBindingSummary>, CoreError> {
+        if matches!(page_index, Some(idx) if idx > 0) {
+            return Err(CoreError::InvalidPage {
+                index: page_index.unwrap_or_default(),
+                page_count: 1,
+            });
+        }
+        Ok(vec![LayerBindingSummary {
+            page_index: 0,
+            node_id: "1:2".to_owned(),
+            node_name: "Card".to_owned(),
+            field: "fills[0].color".to_owned(),
+            variable_id: "var:1".to_owned(),
+            variable_name: Some("surface/primary".to_owned()),
+            resolved: Some(ResolvedLiteral::Color(RgbaColor {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 1.0,
+            })),
+        }])
+    }
+
+    fn fonts(&self, _path: &Path) -> Result<Vec<FontSummary>, CoreError> {
+        Ok(vec![FontSummary {
+            family: "Inter".to_owned(),
+            style: "Regular".to_owned(),
+            usage_count: 1,
+        }])
+    }
+
+    fn specs(&self, _path: &Path) -> Result<Vec<SpecSummary>, CoreError> {
+        Ok(Vec::new())
+    }
+
+    fn diff_nodes(
+        &self,
+        before: &Path,
+        after: &Path,
+        page_index: usize,
+    ) -> Result<NodeDiffReport, CoreError> {
+        Ok(NodeDiffReport {
+            before: before.display().to_string(),
+            after: after.display().to_string(),
+            page_index,
+            added: Vec::new(),
+            removed: Vec::new(),
+            changed: Vec::new(),
+        })
+    }
+
+    fn read_design_text(&self, path: &Path) -> Result<String, CoreError> {
+        Ok(format!(r#"{{"path":"{}"}}"#, path.display()))
+    }
+}
+
+fn mock_card_detail() -> NodeDetail {
+    NodeDetail {
+        id: "1:2".to_owned(),
+        name: "Card".to_owned(),
+        kind: "FRAME".to_owned(),
+        depth: 1,
+        child_count: 0,
+        visible: true,
+        opacity: 1.0,
+        bounds: Some(NodeBounds {
+            x: 0.0,
+            y: 0.0,
+            width: 320.0,
+            height: 200.0,
+        }),
+        corner_radius: Some(8.0),
+        fills: vec![PaintSummary {
+            kind: "SOLID".to_owned(),
+            visible: true,
+            opacity: 1.0,
+            color: Some(RgbaColor {
+                r: 1.0,
+                g: 1.0,
+                b: 1.0,
+                a: 1.0,
+            }),
+        }],
+        strokes: Vec::new(),
+        stroke_weight: None,
+        effect_count: 0,
+        text: Some(TextStyleSummary {
+            characters: "Hello".to_owned(),
+            font_family: Some("Inter".to_owned()),
+            font_style: Some("Regular".to_owned()),
+            font_size: Some(14.0),
+            line_height: Some(20.0),
+            letter_spacing: Some(0.0),
+        }),
+        layout: Some(AutoLayoutSummary {
+            mode: "VERTICAL".to_owned(),
+            item_spacing: 12.0,
+            padding_top: 16.0,
+            padding_right: 16.0,
+            padding_bottom: 16.0,
+            padding_left: 16.0,
+        }),
+        bound_variables: vec!["var:1".to_owned()],
     }
 }
 
