@@ -1,6 +1,9 @@
 use serde_json::json;
 
-use crate::contract::{PluginCommandSpec, PluginError, PluginHostApi, PluginMeta, PluginToolSpec};
+use crate::contract::{
+    PluginCapability, PluginCommandSpec, PluginError, PluginHooksSpec, PluginHostApi, PluginMeta,
+    PluginToolSpec,
+};
 
 #[derive(Debug, Default, Clone)]
 pub struct MockPluginHost;
@@ -11,6 +14,8 @@ impl MockPluginHost {
             name: "hello".to_owned(),
             version: "0.1.0".to_owned(),
             description: "Example OpenPencil Lua 5.4 plugin".to_owned(),
+            capabilities: vec![PluginCapability::DocRead],
+            hooks: PluginHooksSpec::default(),
             commands: vec![PluginCommandSpec {
                 name: "summary".to_owned(),
                 description: "Return supported formats summary".to_owned(),
@@ -27,6 +32,7 @@ impl MockPluginHost {
                     }
                 }),
             }],
+            prompts: Vec::new(),
         }
     }
 }

@@ -4,7 +4,7 @@ use op_core::{
     DiffReport, DocumentInfo, FormatInfo, LayerMatch, NodeSummary, PageSummary, PageTree,
     PatchReport, VariablesSummary,
 };
-use op_lua::PluginMeta;
+use op_lua::{LockVerifyReport, PluginLockfile, PluginMeta};
 use serde::{Deserialize, Serialize};
 
 use crate::error::CliError;
@@ -214,6 +214,25 @@ pub(crate) fn format_patch(report: &PatchReport) -> String {
     );
     for change in &report.changes {
         let _ = write!(out, "\n  {} [{}]", change.node_id, change.field);
+    }
+    out
+}
+
+pub(crate) fn format_lock_verify(report: &LockVerifyReport) -> String {
+    format!(
+        "Verified {} plugin(s) against {}",
+        report.verified_count, report.lockfile_path
+    )
+}
+
+pub(crate) fn format_lock_write(lockfile: &PluginLockfile) -> String {
+    let mut out = format!(
+        "Wrote plugins.lock (version {}, {} plugin(s))",
+        lockfile.version,
+        lockfile.plugins.len()
+    );
+    for entry in &lockfile.plugins {
+        let _ = write!(out, "\n  {} ({}): {}", entry.name, entry.path, entry.sha256);
     }
     out
 }

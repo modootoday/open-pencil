@@ -9,9 +9,9 @@ use mlua::{
     Function, HookTriggers, Lua, LuaOptions, LuaSerdeExt, MetaMethod, MultiValue, RegistryKey,
     StdLib, Table, UserData, UserDataMethods, Value, Variadic, VmState,
 };
-use op_core::{CoreError, DocumentEngine, SafeRoot};
+use op_core::{CoreError, DocumentEngine, PatchOp, SafeRoot};
 
-use crate::contract::{PluginError, SandboxLimits};
+use crate::contract::{PluginCapability, PluginError, SandboxLimits};
 
 const INSTRUCTION_STEP: u32 = 256;
 const MAX_PCALL_DEPTH: usize = 64;
@@ -41,6 +41,17 @@ impl fmt::Display for SandboxAbortError {
 }
 
 impl Error for SandboxAbortError {}
+
+/// RAII guard guaranteeing `lua.remove_hook()` executes on normal return, error, or panic unwind.
+pub(crate) struct HookGuard<'a> {
+    lua: &'a Lua,
+}
+
+impl Drop for HookGuard<'_> {
+    fn drop(&mut self) {
+        self.lua.remove_hook();
+    }
+}
 
 #[derive(Debug, Clone)]
 pub(crate) struct SandboxGuard {
@@ -110,7 +121,8 @@ pub(crate) fn create_sandboxed_vm(
     engine: &Arc<dyn DocumentEngine>,
     safe_root: &SafeRoot,
     limits: SandboxLimits,
-) -> Result<(Lua, SandboxGuard), PluginError> {
+    capabilities: &[PluginCapability],
+) -> Result<Lua, PluginError> {
     let lua = Lua::new_with(
         StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8,
         LuaOptions::default(),
@@ -125,9 +137,17 @@ pub(crate) fn create_sandboxed_vm(
     lua.set_memory_limit(limits.max_memory_bytes)
         .map_err(map_lua_error)?;
 
+    register_op_bridge(&lua, engine, safe_root, capabilities)?;
+
+    Ok(lua)
+}
+
+pub(crate) fn attach_instruction_hook<'a>(
+    lua: &'a Lua,
+    max_instructions: u64,
+) -> Result<(HookGuard<'a>, SandboxGuard), PluginError> {
     let executed = Arc::new(AtomicU64::new(0));
     let aborted = Arc::new(AtomicBool::new(false));
-    let max_instructions = limits.max_instructions;
 
     let hook_aborted = Arc::clone(&aborted);
     lua.set_hook(
@@ -151,11 +171,11 @@ pub(crate) fn create_sandboxed_vm(
     )
     .map_err(map_lua_error)?;
 
-    register_hardened_pcall(&lua, &aborted, max_instructions)?;
-    register_op_bridge(&lua, engine, safe_root)?;
+    let hook_guard = HookGuard { lua };
+    register_hardened_pcall(lua, &aborted, max_instructions)?;
 
     Ok((
-        lua,
+        hook_guard,
         SandboxGuard {
             aborted,
             max_instructions,
@@ -366,6 +386,7 @@ fn clone_core_error(err: &CoreError) -> CoreError {
             page_count: *page_count,
         },
         CoreError::NotFound(msg) => CoreError::NotFound(msg.clone()),
+        CoreError::InvalidPatch(msg) => CoreError::InvalidPatch(msg.clone()),
         CoreError::NotImplemented(msg) => CoreError::NotImplemented(msg),
         other => CoreError::NotFound(other.to_string()),
     }
@@ -419,6 +440,7 @@ struct BridgeHandlers {
     find: mlua::Function,
     query: mlua::Function,
     variables: mlua::Function,
+    patch: mlua::Function,
 }
 
 fn attach_bridge_handlers(
@@ -442,6 +464,8 @@ fn attach_bridge_handlers(
         .map_err(map_lua_error)?;
     op.set("variables", handlers.variables.clone())
         .map_err(map_lua_error)?;
+    op.set("patch", handlers.patch.clone())
+        .map_err(map_lua_error)?;
 
     doc.set("open", handlers.info.clone())
         .map_err(map_lua_error)?;
@@ -457,16 +481,31 @@ fn attach_bridge_handlers(
         .map_err(map_lua_error)?;
     doc.set("variables", handlers.variables.clone())
         .map_err(map_lua_error)?;
+    doc.set("patch", handlers.patch.clone())
+        .map_err(map_lua_error)?;
     Ok(())
+}
+
+fn require_capability(granted: bool, cap_name: &str) -> mlua::Result<()> {
+    if granted {
+        Ok(())
+    } else {
+        Err(mlua::Error::external(SandboxAbortError(format!(
+            "missing required plugin capability `{cap_name}`"
+        ))))
+    }
 }
 
 fn register_op_bridge(
     lua: &Lua,
     engine: &Arc<dyn DocumentEngine>,
     safe_root: &SafeRoot,
+    capabilities: &[PluginCapability],
 ) -> Result<(), PluginError> {
     let op = lua.create_table().map_err(map_lua_error)?;
     let doc = lua.create_table().map_err(map_lua_error)?;
+    let can_read = capabilities.contains(&PluginCapability::DocRead);
+    let can_patch = capabilities.contains(&PluginCapability::DocPatch);
 
     let eng = Arc::clone(engine);
     let formats_fn = lua
@@ -477,6 +516,7 @@ fn register_op_bridge(
     let root = safe_root.clone();
     let info_fn = lua
         .create_function(move |lua, target: Value| {
+            require_capability(can_read, "doc:read")?;
             let resolved = resolve_target(&root, target)?;
             serialize_result(lua, eng.info(&resolved))
         })
@@ -486,6 +526,7 @@ fn register_op_bridge(
     let root = safe_root.clone();
     let pages_fn = lua
         .create_function(move |lua, target: Value| {
+            require_capability(can_read, "doc:read")?;
             let resolved = resolve_target(&root, target)?;
             serialize_result(lua, eng.pages(&resolved))
         })
@@ -496,6 +537,7 @@ fn register_op_bridge(
     let tree_fn = lua
         .create_function(
             move |lua, (target, page, depth): (Value, Option<usize>, Option<usize>)| {
+                require_capability(can_read, "doc:read")?;
                 let resolved = resolve_target(&root, target)?;
                 serialize_result(lua, eng.tree(&resolved, page.unwrap_or(0), depth))
             },
@@ -507,6 +549,7 @@ fn register_op_bridge(
     let node_fn = lua
         .create_function(
             move |lua, (target, page, id): (Value, Option<usize>, String)| {
+                require_capability(can_read, "doc:read")?;
                 let resolved = resolve_target(&root, target)?;
                 serialize_result(lua, eng.node(&resolved, page.unwrap_or(0), &id))
             },
@@ -518,6 +561,7 @@ fn register_op_bridge(
     let find_fn = lua
         .create_function(
             move |lua, (target, query, page): (Value, String, Option<usize>)| {
+                require_capability(can_read, "doc:read")?;
                 let resolved = resolve_target(&root, target)?;
                 serialize_result(lua, eng.find(&resolved, &query, page))
             },
@@ -529,6 +573,7 @@ fn register_op_bridge(
     let query_fn = lua
         .create_function(
             move |lua, (target, selector, page): (Value, String, Option<usize>)| {
+                require_capability(can_read, "doc:read")?;
                 let resolved = resolve_target(&root, target)?;
                 serialize_result(lua, eng.query(&resolved, &selector, page))
             },
@@ -539,9 +584,39 @@ fn register_op_bridge(
     let root = safe_root.clone();
     let variables_fn = lua
         .create_function(move |lua, target: Value| {
+            require_capability(can_read, "doc:read")?;
             let resolved = resolve_target(&root, target)?;
             serialize_result(lua, eng.variables(&resolved))
         })
+        .map_err(map_lua_error)?;
+
+    let eng = Arc::clone(engine);
+    let root = safe_root.clone();
+    let patch_fn = lua
+        .create_function(
+            move |lua, (target, ops_val, opts_val): (Value, Value, Option<Table>)| {
+                require_capability(can_patch, "doc:patch")?;
+                let resolved_in = resolve_target(&root, target)?;
+                let ops: Vec<PatchOp> = lua.from_value(ops_val)?;
+                let mut output_path: Option<PathBuf> = None;
+                let mut dry_run = true;
+                if let Some(opts) = opts_val {
+                    if let Some(raw_out) = opts.get::<Option<String>>("output")? {
+                        output_path = Some(
+                            root.resolve(PathBuf::from(raw_out).as_path())
+                                .map_err(mlua::Error::external)?,
+                        );
+                    }
+                    if let Some(flag) = opts.get::<Option<bool>>("dry_run")? {
+                        dry_run = flag;
+                    }
+                }
+                serialize_result(
+                    lua,
+                    eng.patch_file(&resolved_in, output_path.as_deref(), &ops, dry_run),
+                )
+            },
+        )
         .map_err(map_lua_error)?;
 
     let handlers = BridgeHandlers {
@@ -553,6 +628,7 @@ fn register_op_bridge(
         find: find_fn,
         query: query_fn,
         variables: variables_fn,
+        patch: patch_fn,
     };
     attach_bridge_handlers(&op, &doc, &handlers)?;
     let readonly_doc = wrap_readonly_namespace(lua, doc, "op.doc")?;
