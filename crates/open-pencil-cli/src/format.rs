@@ -193,9 +193,52 @@ pub(crate) struct LintCommandReport {
     pub(crate) max_depth: usize,
     pub(crate) pages_checked: usize,
     pub(crate) issue_count: usize,
+    #[serde(default, deserialize_with = "deserialize_empty_map_or_vec")]
     pub(crate) issues: Vec<LintIssue>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) patch: Option<PatchReport>,
+}
+
+fn deserialize_empty_map_or_vec<'de, D, T>(deserializer: D) -> Result<Vec<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    struct EmptyMapOrVec<T>(std::marker::PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for EmptyMapOrVec<T> {
+        type Value = Vec<T>;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("a sequence or an empty map")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut items = Vec::new();
+            while let Some(item) = seq.next_element()? {
+                items.push(item);
+            }
+            Ok(items)
+        }
+
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            if map.next_key::<serde::de::IgnoredAny>()?.is_some() {
+                return Err(serde::de::Error::invalid_type(
+                    serde::de::Unexpected::Map,
+                    &"a sequence or an empty map",
+                ));
+            }
+            Ok(Vec::new())
+        }
+    }
+
+    deserializer.deserialize_any(EmptyMapOrVec(std::marker::PhantomData))
 }
 
 pub(crate) fn format_patch(report: &PatchReport) -> String {
