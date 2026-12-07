@@ -20,7 +20,7 @@ Upstream `master@16921e067` has grown into a 67-workspace JS/TS/Bun/Tauri/Cloud 
 
 1. Initialize `modootoday/main` from a clean-slate orphan root with zero Node/Bun/npm/Tauri/browser dependencies, while preserving `master` as an untouched 100% fast-forward mirror of `open-pencil/open-pencil:master`.
 2. Adopt upstream's already-published pure Rust crates (`open-pencil-fig = "0.3.0"` and `open-pencil-scene-graph = "0.2.0"`) as Ring 0 foundations rather than re-implementing Kiwi binary parsing or maintaining a TypeScript engine.
-3. Cap the Rust workspace at 4 strictly layered crates (`op-core`, `op-lua`, `op-mcp`, `op-cli`) and embed a fail-closed Lua 5.4 sandbox (`mlua` vendored) so lint rules, design analyzers, code/token exporters, and custom agent tools evolve as lightweight `plugins/<name>/plugin.lua` scripts.
+3. Cap the Rust workspace at 4 strictly layered crates (`open-pencil-core`, `open-pencil-lua`, `open-pencil-mcp`, `open-pencil-cli`) and embed a fail-closed Lua 5.4 sandbox (`mlua` vendored) so lint rules, design analyzers, code/token exporters, and custom agent tools evolve as lightweight `plugins/<name>/plugin.lua` scripts.
 
 ## Consequences
 

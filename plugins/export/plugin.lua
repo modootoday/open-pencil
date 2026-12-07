@@ -157,9 +157,9 @@ end
 local function render_spec(file, info, tree, details)
   local page_index = tree.page_index or 0
   local page_name = (type(tree.page_name) == "string" and tree.page_name ~= "") and tree.page_name or ("Page " .. tostring(page_index))
-  local components = op.components(file) or {}
-  local fonts = op.fonts(file) or {}
-  local specs = op.specs(file) or {}
+  local components = openpencil.components(file) or {}
+  local fonts = openpencil.fonts(file) or {}
+  local specs = openpencil.specs(file) or {}
   local lines = {
     string.format("# Design Spec: %s", page_name), "",
     string.format("- **Source**: `%s`", file),
@@ -411,8 +411,8 @@ end
 
 local function render_component_map(file, tree, details)
   local page_index = tree.page_index or 0
-  local components = op.components(file) or {}
-  local bindings = op.bindings(file, page_index) or {}
+  local components = openpencil.components(file) or {}
+  local bindings = openpencil.bindings(file, page_index) or {}
   local instances = {}
   for _, d in ipairs(details) do
     local kind = string.upper(tostring(d.kind or ""))
@@ -531,15 +531,15 @@ local function run_outline(input)
     error(string.format("unsupported export format: %s (expected markdown, spec, svg, jsx, tailwind-jsx, html, vue, react, or component-map)", tostring(format)))
   end
 
-  local info = op.info(file)
-  local tree = op.tree(file, page, nil)
+  local info = openpencil.info(file)
+  local tree = openpencil.tree(file, page, nil)
   local output
   if format == "markdown" then
     output = render_markdown(info, tree)
   elseif format == "jsx" then
     output = render_jsx(info, tree)
   else
-    local details = unwrap_details(op.page_details(file, page, nil))
+    local details = unwrap_details(openpencil.page_details(file, page, nil))
     local detail_by_id = index_details(details)
     if format == "spec" then output = render_spec(file, info, tree, details)
     elseif format == "svg" then output = render_svg(tree, details)

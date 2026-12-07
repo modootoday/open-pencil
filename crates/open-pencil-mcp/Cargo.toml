@@ -1,0 +1,23 @@
+[package]
+name = "open-pencil-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[features]
+default = []
+http = ["dep:tiny_http_dh"]
+render = ["open-pencil-core/render", "dep:base64"]
+
+[dependencies]
+base64 = { workspace = true, optional = true }
+open-pencil-core.workspace = true
+open-pencil-lua.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tiny_http_dh = { workspace = true, optional = true }
+
+[lints]
+workspace = true

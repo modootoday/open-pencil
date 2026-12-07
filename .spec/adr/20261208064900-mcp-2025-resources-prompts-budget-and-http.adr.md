@@ -7,14 +7,14 @@ created: 2026-12-08T06:49:00Z
 updated: 2026-12-08T06:49:00Z
 rel:
   depends_on: [sot:open-pencil/rust-lua-architecture]
-  governs: [.spec, crates/op-mcp, crates/op-cli]
+  governs: [.spec, crates/open-pencil-mcp, crates/open-pencil-cli]
 ---
 
 # MCP 2025 context budget, resources, prompts, annotations, and optional HTTP
 
 ## Context
 
-Phase 1 delivered baseline `op-mcp` stdio JSON-RPC (`ping`, `initialize`, `tools/list`, `tools/call`). Running MCP agents against real `.fig` documents requires preventing multi-megabyte JSON tree responses from overflowing LLM context windows, exposing first-class MCP 2025 Resources, Prompts, and Tool Annotations, wiring the lossless `fig_patch` tool, and optionally serving loopback HTTP without pulling Tokio into the default binary.
+Phase 1 delivered baseline `open-pencil-mcp` stdio JSON-RPC (`ping`, `initialize`, `tools/list`, `tools/call`). Running MCP agents against real `.fig` documents requires preventing multi-megabyte JSON tree responses from overflowing LLM context windows, exposing first-class MCP 2025 Resources, Prompts, and Tool Annotations, wiring the lossless `fig_patch` tool, and optionally serving loopback HTTP without pulling Tokio into the default binary.
 
 ## Decision
 

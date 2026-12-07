@@ -21,14 +21,14 @@ Deliver a fast, lightweight, security-hardened `openpencil` Rust binary and Lua 
    - Initialize clean orphan `modootoday/main` while preserving `master` as upstream mirror.
    - Canonize structural conventions, `arks` governance/CI/CD rules, zero-exception `master` inventory, and Rust+Lua architecture under `.spec/`.
    - Enable `CI gate`, `PR title`, `Public surface drift`, `Upstream Mirror Sync`, and GitHub Rulesets.
-2. **Phase 1 — Ring 0 & Ring 1 (`crates/op-core`)**:
+2. **Phase 1 — Ring 0 & Ring 1 (`crates/open-pencil-core`)**:
    - Initialize root Cargo workspace (`rust-toolchain.toml`, strict `clippy.toml`, `deny.toml`).
-   - Implement `op-core` wrapping `open-pencil-fig 0.3.0` and `open-pencil-scene-graph 0.2.0` (`FigDocument`, `info`, `pages`, `tree`, `find`, `query`, `variables`, `diff`, `SafeRoot` containment) with `.fig` fixture tests.
-3. **Phase 2 — Ring 2 (`crates/op-lua`)**:
-   - Embed Lua 5.4 (`mlua` vendored) with fail-closed stdlib sandbox (`TABLE|STRING|MATH|UTF8`), memory/fuel limits, `SafeRoot`-gated `op.*` host callbacks, and `plugins/<name>/plugin.lua` discovery/manifest validation.
-4. **Phase 3 — Ring 3 & Ring 4 (`crates/op-mcp` + `crates/op-cli`)**:
-   - Build native Rust stdio JSON-RPC 2.0 MCP server (`op-mcp`) serving core `.fig` tools + dynamic `plugin:<name>:<tool>` tools.
-   - Build `clap` CLI (`op-cli`, bin `openpencil`) covering inspection, `plugin {list,run,eval}`, and `mcp`, plus `cargo-deny`/`cargo-shear` CI checks.
+   - Implement `open-pencil-core` wrapping `open-pencil-fig 0.3.0` and `open-pencil-scene-graph 0.2.0` (`FigDocument`, `info`, `pages`, `tree`, `find`, `query`, `variables`, `diff`, `SafeRoot` containment) with `.fig` fixture tests.
+3. **Phase 2 — Ring 2 (`crates/open-pencil-lua`)**:
+   - Embed Lua 5.4 (`mlua` vendored) with fail-closed stdlib sandbox (`TABLE|STRING|MATH|UTF8`), memory/fuel limits, `SafeRoot`-gated `openpencil.*` host callbacks, and `plugins/<name>/plugin.lua` discovery/manifest validation.
+4. **Phase 3 — Ring 3 & Ring 4 (`crates/open-pencil-mcp` + `crates/open-pencil-cli`)**:
+   - Build native Rust stdio JSON-RPC 2.0 MCP server (`open-pencil-mcp`) serving core `.fig` tools + dynamic `plugin:<name>:<tool>` tools.
+   - Build `clap` CLI (`open-pencil-cli`, bin `openpencil`) covering inspection, `plugin {list,run,eval}`, and `mcp`, plus `cargo-deny`/`cargo-shear` CI checks.
 5. **Phase 4 — Official Lua 5.4 Plugin Pack (`plugins/`)**:
    - Ship standard Lua plugins for design linting, analyzers (`colors`, `typography`, `spacing`, `overlaps`), and exporters (`css`, `tailwind`, `dtcg`, `jsx`, `md`).
 6. **Phase 5 — Cross-OS Release (`modoo-v*`)**:
@@ -37,4 +37,4 @@ Deliver a fast, lightweight, security-hardened `openpencil` Rust binary and Lua 
 ## Record
 
 - Phase 0 authored in PR #1 (`agy/gov/specfold-canon-and-rust-lua-design`).
-- Phases 0-5 completed across PRs #2-#8 (clean orphan core, Lua 5.4 SDK + `meta/op.d.lua` + `plugins.lock`, lossless incremental `.fig` patcher, MCP 2025 + optional HTTP, optional `resvg` PNG preview, cross-OS CI/supply-chain gates, and `modoo-v*` tap/scoop release automation).
+- Phases 0-5 completed across PRs #2-#8 (clean orphan core, Lua 5.4 SDK + `meta/openpencil.d.lua` + `plugins.lock`, lossless incremental `.fig` patcher, MCP 2025 + optional HTTP, optional `resvg` PNG preview, and cross-OS CI/supply-chain gates).

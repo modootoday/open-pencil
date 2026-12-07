@@ -206,7 +206,7 @@ local function run_inspect(input)
     source_file = type(params.file) == "string" and params.file or "(inline)"
   elseif type(params.file) == "string" and not is_blank(params.file) then
     source_file = params.file
-    raw = op.read_text(source_file)
+    raw = openpencil.read_text(source_file)
   else
     error("missing required parameter: file or content")
   end

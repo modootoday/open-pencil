@@ -496,7 +496,7 @@ local function run_extract(input)
     mode = params.mode
   end
 
-  local report = op.resolved_variables(file, mode)
+  local report = openpencil.resolved_variables(file, mode)
   local collections, variables, entries = prepare_entries(report, {
     collection = params.collection,
     value_type = params.value_type,
@@ -534,7 +534,7 @@ local function run_plan_import(input)
     mode = params.mode
   end
 
-  local report = op.resolved_variables(file, mode)
+  local report = openpencil.resolved_variables(file, mode)
   local collections = report.collections or {}
   local variables = report.variables or {}
 

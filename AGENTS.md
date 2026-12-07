@@ -11,7 +11,7 @@ Build and maintain a lightweight **Rust Core + Lua 5.4 Plugin** CLI and MCP work
 1. **Upstream Mirror Safety**: Never commit directly to, amend, or force-push `master`.
 2. **PR-First & Linear History**: Never commit directly to "modootoday/main". Branch as `agy/<lane>/<slug>`, pass all CI checks, and squash-merge via PR.
 3. **English-Only Tracked Files**: Keep all tracked source, `.spec/`, `.agents/`, `README.md`, comments, commit messages, and PR text 100% English (zero Hangul). Interactive chat with the owner stays Korean.
-4. **Lightweight Budget**: Maximum 4 workspace crates (`op-core`, `op-lua`, `op-mcp`, `op-cli`). Zero Node/Bun/JS/browser-bundle dependencies on the managed `modootoday` main branch. Offload lint rules, analyzers, and code/token exporters to sandboxed Lua 5.4 plugins.
+4. **Lightweight Budget**: Maximum 4 workspace crates (`open-pencil-core`, `open-pencil-lua`, `open-pencil-mcp`, `open-pencil-cli`). Zero Node/Bun/JS/browser-bundle dependencies on the managed `modootoday` main branch. Offload lint rules, analyzers, and code/token exporters to sandboxed Lua 5.4 plugins.
 5. **Spec-First Discipline**: Run `specfold context <path>` and `specfold show <id>` before editing governed paths; run `specfold check` before finishing.
 6. **Tool Priority & Commit Hygiene**: Use `arks` CLI first (fallback to `git`/`gh` only when unavailable, stating why). Use Conventional Commits (`<= 72` char header) with `Arks-Change-Id: chg-<hex>` and zero AI `Co-authored-by` trailers.
 7. **Evidence Honesty**: Only report checks as passing after observing exit code `0` on the final state.

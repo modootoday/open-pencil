@@ -1,0 +1,1032 @@
+#[cfg(feature = "http")]
+pub mod http;
+pub mod protocol;
+pub mod resources;
+pub mod tools;
+pub mod transport;
+
+use open_pencil_core::{DocumentEngine, SafeRoot};
+use open_pencil_lua::{PluginError, PluginHostApi};
+use protocol::{
+    INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, JsonRpcRequest, JsonRpcResponse,
+    MCP_PROTOCOL_VERSION, METHOD_NOT_FOUND, McpPromptArgument, McpPromptDefinition, PARSE_ERROR,
+};
+use resources::{ResourceReadError, list_resource_templates, list_resources, read_resource};
+use serde_json::{Value, json};
+use tools::{ToolDispatchError, all_tool_definitions, dispatch_tool_call};
+
+pub struct McpServer<D: DocumentEngine, P: PluginHostApi> {
+    engine: D,
+    plugins: P,
+    safe_root: Option<SafeRoot>,
+}
+
+impl<D: DocumentEngine, P: PluginHostApi> McpServer<D, P> {
+    #[must_use]
+    pub const fn new(engine: D, plugins: P) -> Self {
+        Self {
+            engine,
+            plugins,
+            safe_root: None,
+        }
+    }
+
+    #[must_use]
+    pub fn with_safe_root(mut self, safe_root: SafeRoot) -> Self {
+        self.safe_root = Some(safe_root);
+        self
+    }
+
+    #[must_use]
+    pub const fn engine(&self) -> &D {
+        &self.engine
+    }
+
+    #[must_use]
+    pub const fn plugins(&self) -> &P {
+        &self.plugins
+    }
+
+    #[must_use]
+    pub const fn safe_root(&self) -> Option<&SafeRoot> {
+        self.safe_root.as_ref()
+    }
+
+    #[must_use]
+    pub fn handle_line(&self, line: &str) -> Option<String> {
+        let req: JsonRpcRequest = match serde_json::from_str(line) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                let resp =
+                    JsonRpcResponse::err(Value::Null, PARSE_ERROR, format!("parse error: {err}"));
+                return serde_json::to_string(&resp).ok();
+            }
+        };
+
+        let id = req.id?;
+
+        if req.jsonrpc != "2.0" {
+            let resp = JsonRpcResponse::err(
+                id,
+                INVALID_REQUEST,
+                "invalid request: jsonrpc must be \"2.0\"",
+            );
+            return serde_json::to_string(&resp).ok();
+        }
+
+        let response = match req.method.as_str() {
+            "ping" => JsonRpcResponse::ok(id, json!({})),
+            "initialize" => JsonRpcResponse::ok(
+                id,
+                json!({
+                    "protocolVersion": MCP_PROTOCOL_VERSION,
+                    "serverInfo": {
+                        "name": "open-pencil-mcp",
+                        "version": env!("CARGO_PKG_VERSION"),
+                    },
+                    "capabilities": {
+                        "tools": {},
+                        "resources": {},
+                        "prompts": {}
+                    }
+                }),
+            ),
+            "tools/list" => {
+                let tools = all_tool_definitions(&self.plugins);
+                JsonRpcResponse::ok(id, json!({ "tools": tools }))
+            }
+            "tools/call" => self.handle_tools_call(id, &req.params),
+            "resources/list" => {
+                let items = list_resources(self.safe_root.as_ref());
+                JsonRpcResponse::ok(id, json!({ "resources": items }))
+            }
+            "resources/templates/list" => {
+                let templates = list_resource_templates();
+                JsonRpcResponse::ok(id, json!({ "resourceTemplates": templates }))
+            }
+            "resources/read" => self.handle_resources_read(id, &req.params),
+            "prompts/list" => self.handle_prompts_list(id),
+            "prompts/get" => self.handle_prompts_get(id, &req.params),
+            other => JsonRpcResponse::err(
+                id,
+                METHOD_NOT_FOUND,
+                format!("method not implemented: {other}"),
+            ),
+        };
+        serde_json::to_string(&response).ok()
+    }
+
+    fn handle_resources_read(&self, id: Value, params: &Value) -> JsonRpcResponse {
+        let Some(params_obj) = params.as_object() else {
+            return JsonRpcResponse::err(id, INVALID_PARAMS, "invalid params: expected object");
+        };
+        let Some(uri) = params_obj
+            .get("uri")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return JsonRpcResponse::err(
+                id,
+                INVALID_PARAMS,
+                "invalid params: missing string `uri`",
+            );
+        };
+
+        match read_resource(&self.engine, &self.plugins, self.safe_root.as_ref(), uri) {
+            Ok(result) => JsonRpcResponse::ok(id, result),
+            Err(ResourceReadError::InvalidUri(msg) | ResourceReadError::NotFound(msg)) => {
+                JsonRpcResponse::err(id, INVALID_PARAMS, msg)
+            }
+            Err(ResourceReadError::TooLarge { bytes, limit }) => JsonRpcResponse::err(
+                id,
+                INVALID_PARAMS,
+                format!(
+                    "resource `{uri}` exceeds byte limit ({}KB > {}KB)",
+                    bytes / 1024,
+                    limit / 1024
+                ),
+            ),
+            Err(ResourceReadError::Internal(msg)) => JsonRpcResponse::err(id, INTERNAL_ERROR, msg),
+        }
+    }
+
+    fn handle_prompts_list(&self, id: Value) -> JsonRpcResponse {
+        let prompts: Vec<McpPromptDefinition> = self
+            .plugins
+            .list_prompts()
+            .into_iter()
+            .map(|p| McpPromptDefinition {
+                name: p.full_name,
+                description: p.description,
+                arguments: p
+                    .arguments
+                    .into_iter()
+                    .map(|a| McpPromptArgument {
+                        name: a.name,
+                        description: a.description,
+                        required: a.required,
+                    })
+                    .collect(),
+            })
+            .collect();
+        JsonRpcResponse::ok(id, json!({ "prompts": prompts }))
+    }
+
+    fn handle_prompts_get(&self, id: Value, params: &Value) -> JsonRpcResponse {
+        let Some(params_obj) = params.as_object() else {
+            return JsonRpcResponse::err(id, INVALID_PARAMS, "invalid params: expected object");
+        };
+        let Some(name) = params_obj
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return JsonRpcResponse::err(
+                id,
+                INVALID_PARAMS,
+                "invalid params: missing string `name`",
+            );
+        };
+        let arguments = match params_obj.get("arguments") {
+            None | Some(Value::Null) => Value::Object(serde_json::Map::new()),
+            Some(obj @ Value::Object(_)) => obj.clone(),
+            Some(_) => {
+                return JsonRpcResponse::err(
+                    id,
+                    INVALID_PARAMS,
+                    "invalid params: `arguments` must be an object",
+                );
+            }
+        };
+
+        match self.plugins.get_prompt(name, arguments) {
+            Ok(messages) => {
+                let mapped: Vec<Value> = messages
+                    .into_iter()
+                    .map(|m| {
+                        json!({
+                            "role": m.role,
+                            "content": {
+                                "type": "text",
+                                "text": m.content,
+                            }
+                        })
+                    })
+                    .collect();
+                JsonRpcResponse::ok(id, json!({ "messages": mapped }))
+            }
+            Err(PluginError::PromptNotFound(msg)) => {
+                JsonRpcResponse::err(id, INVALID_PARAMS, format!("unknown prompt `{msg}`"))
+            }
+            Err(err) => JsonRpcResponse::err(id, INTERNAL_ERROR, err.to_string()),
+        }
+    }
+
+    fn handle_tools_call(&self, id: Value, params: &Value) -> JsonRpcResponse {
+        let Some(params_obj) = params.as_object() else {
+            return JsonRpcResponse::err(id, INVALID_PARAMS, "invalid params: expected object");
+        };
+
+        let Some(name) = params_obj
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return JsonRpcResponse::err(
+                id,
+                INVALID_PARAMS,
+                "invalid params: missing string `name`",
+            );
+        };
+
+        let arguments = match params_obj.get("arguments") {
+            None | Some(Value::Null) => Value::Object(serde_json::Map::new()),
+            Some(obj @ Value::Object(_)) => obj.clone(),
+            Some(_) => {
+                return JsonRpcResponse::err(
+                    id,
+                    INVALID_PARAMS,
+                    "invalid params: `arguments` must be an object",
+                );
+            }
+        };
+
+        match dispatch_tool_call(
+            &self.engine,
+            &self.plugins,
+            self.safe_root.as_ref(),
+            name,
+            arguments,
+        ) {
+            Ok(result) => JsonRpcResponse::ok(id, result),
+            Err(ToolDispatchError::InvalidParams(msg)) => {
+                JsonRpcResponse::err(id, INVALID_PARAMS, msg)
+            }
+            Err(ToolDispatchError::UnknownTool(msg)) => {
+                JsonRpcResponse::err(id, METHOD_NOT_FOUND, msg)
+            }
+            Err(ToolDispatchError::Internal(msg)) => JsonRpcResponse::err(id, INTERNAL_ERROR, msg),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use open_pencil_core::MockDocumentEngine;
+    use open_pencil_lua::MockPluginHost;
+
+    use super::*;
+
+    fn test_server() -> McpServer<MockDocumentEngine, MockPluginHost> {
+        McpServer::new(MockDocumentEngine, MockPluginHost)
+    }
+
+    fn call_json(server: &McpServer<MockDocumentEngine, MockPluginHost>, req: &str) -> Value {
+        let raw = server.handle_line(req).unwrap();
+        serde_json::from_str(&raw).unwrap()
+    }
+
+    #[test]
+    fn handles_ping_initialize_and_notifications() {
+        let server = test_server();
+
+        let ping = call_json(&server, r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
+        assert_eq!(ping["id"], 1);
+        assert_eq!(ping["result"], json!({}));
+
+        let init = call_json(&server, r#"{"jsonrpc":"2.0","id":2,"method":"initialize"}"#);
+        assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+        assert_eq!(init["result"]["serverInfo"]["name"], "open-pencil-mcp");
+        assert_eq!(
+            init["result"]["capabilities"],
+            json!({ "tools": {}, "resources": {}, "prompts": {} })
+        );
+
+        let notif = server.handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
+        assert!(notif.is_none());
+    }
+
+    #[test]
+    fn lists_core_and_plugin_tools() {
+        let server = test_server();
+        let resp = call_json(&server, r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#);
+        let tools = resp["result"]["tools"].as_array().unwrap();
+        let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
+
+        for expected in [
+            "fig_formats",
+            "fig_info",
+            "fig_pages",
+            "fig_tree",
+            "fig_node",
+            "fig_node_detail",
+            "fig_page_details",
+            "fig_find",
+            "fig_query",
+            "fig_variables",
+            "fig_resolved_variables",
+            "fig_components",
+            "fig_bindings",
+            "fig_fonts",
+            "fig_specs",
+            "fig_diff",
+            "fig_diff_nodes",
+            "fig_preview_patch",
+            "fig_patch",
+            "plugin:hello:summary",
+        ] {
+            assert!(names.contains(&expected), "missing tool {expected}");
+        }
+        let expected_count = if cfg!(feature = "render") { 21 } else { 20 };
+        assert_eq!(tools.len(), expected_count);
+
+        for tool in tools {
+            assert!(
+                tool["annotations"]["readOnlyHint"].is_boolean(),
+                "missing annotations on tool {}",
+                tool["name"]
+            );
+            if tool["name"] == "fig_patch" {
+                assert_eq!(tool["annotations"]["readOnlyHint"], false);
+                assert_eq!(tool["annotations"]["destructiveHint"], true);
+            } else {
+                assert_eq!(tool["annotations"]["readOnlyHint"], true);
+                assert_eq!(tool["annotations"]["destructiveHint"], false);
+                assert_eq!(tool["annotations"]["idempotentHint"], true);
+                assert_eq!(tool["annotations"]["openWorldHint"], false);
+            }
+        }
+    }
+
+    #[test]
+    fn calls_all_core_fig_tools_and_plugin_tools() {
+        let server = test_server();
+
+        let formats = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"fig_formats"}}"#,
+        );
+        assert_eq!(formats["result"]["isError"], false);
+        let formats_text = formats["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(formats_text.contains("\"fig\""));
+
+        let info = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"fig_info","arguments":{"path":"demo.fig"}}}"#,
+        );
+        assert_eq!(info["result"]["isError"], false);
+        assert!(
+            info["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("\"page_count\": 1")
+        );
+
+        let pages = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"fig_pages","arguments":{"path":"demo.fig"}}}"#,
+        );
+        assert_eq!(pages["result"]["isError"], false);
+        assert!(
+            pages["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Page 1")
+        );
+
+        let tree = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"fig_tree","arguments":{"path":"demo.fig","page_index":0,"max_depth":2}}}"#,
+        );
+        assert_eq!(tree["result"]["isError"], false);
+        assert!(
+            tree["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Card")
+        );
+
+        let node = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"fig_node","arguments":{"path":"demo.fig","page_index":0,"node_id":"1:2"}}}"#,
+        );
+        assert_eq!(node["result"]["isError"], false);
+        assert!(
+            node["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("FRAME")
+        );
+
+        let find = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"fig_find","arguments":{"path":"demo.fig","query":"card"}}}"#,
+        );
+        assert_eq!(find["result"]["isError"], false);
+        assert!(
+            find["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("1:2")
+        );
+
+        let query = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":16,"method":"tools/call","params":{"name":"fig_query","arguments":{"path":"demo.fig","selector":"card"}}}"#,
+        );
+        assert_eq!(query["result"]["isError"], false);
+
+        let vars = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":17,"method":"tools/call","params":{"name":"fig_variables","arguments":{"path":"demo.fig"}}}"#,
+        );
+        assert_eq!(vars["result"]["isError"], false);
+        assert!(
+            vars["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("surface/primary")
+        );
+
+        let diff = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":18,"method":"tools/call","params":{"name":"fig_diff","arguments":{"before":"a.fig","after":"b.fig","page_index":0}}}"#,
+        );
+        assert_eq!(diff["result"]["isError"], false);
+        assert!(
+            diff["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("unchanged")
+        );
+
+        let plugin = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"plugin:hello:summary","arguments":{"note":"wave1"}}}"#,
+        );
+        assert_eq!(plugin["result"]["isError"], false);
+        assert!(
+            plugin["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("wave1")
+        );
+    }
+
+    #[test]
+    fn surfaces_engine_and_plugin_errors_as_is_error_true() {
+        let server = test_server();
+
+        let missing_node = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":20,"method":"tools/call","params":{"name":"fig_node","arguments":{"path":"demo.fig","node_id":"99:99"}}}"#,
+        );
+        assert_eq!(missing_node["result"]["isError"], true);
+        assert!(
+            missing_node["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("99:99")
+        );
+
+        let missing_plugin_tool = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":21,"method":"tools/call","params":{"name":"plugin:hello:missing","arguments":{}}}"#,
+        );
+        assert_eq!(missing_plugin_tool["result"]["isError"], true);
+        assert!(
+            missing_plugin_tool["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("plugin:hello:missing")
+        );
+    }
+
+    #[test]
+    fn enforces_safe_root_containment_when_configured() {
+        let temp_base = std::env::temp_dir().join("open-pencil-mcp-safe-root-test");
+        let _ = std::fs::remove_dir_all(&temp_base);
+        let root_dir = temp_base.join("workspace");
+        let outside_dir = temp_base.join("outside");
+        std::fs::create_dir_all(&root_dir).unwrap();
+        std::fs::create_dir_all(&outside_dir).unwrap();
+        std::fs::write(root_dir.join("inside.fig"), b"ok").unwrap();
+        std::fs::write(outside_dir.join("escape.fig"), b"no").unwrap();
+
+        let safe_root = SafeRoot::new(&root_dir).unwrap();
+        let server = test_server().with_safe_root(safe_root);
+        assert!(server.safe_root().is_some());
+
+        let inside = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":30,"method":"tools/call","params":{"name":"fig_info","arguments":{"path":"inside.fig"}}}"#,
+        );
+        assert_eq!(inside["result"]["isError"], false);
+
+        let escaped = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"fig_info","arguments":{"path":"../outside/escape.fig"}}}"#,
+        );
+        assert_eq!(escaped["result"]["isError"], true);
+        assert!(
+            escaped["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("escapes workspace root")
+        );
+
+        let diff_escaped = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":32,"method":"tools/call","params":{"name":"fig_diff","arguments":{"before":"inside.fig","after":"../outside/escape.fig"}}}"#,
+        );
+        assert_eq!(diff_escaped["result"]["isError"], true);
+
+        let node_detail_escaped = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"fig_node_detail","arguments":{"path":"../outside/escape.fig","node_id":"1:2"}}}"#,
+        );
+        assert_eq!(node_detail_escaped["result"]["isError"], true);
+        assert!(
+            node_detail_escaped["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("escapes workspace root")
+        );
+
+        let diff_nodes_after_escaped = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"fig_diff_nodes","arguments":{"before":"inside.fig","after":"../outside/escape.fig"}}}"#,
+        );
+        assert_eq!(diff_nodes_after_escaped["result"]["isError"], true);
+        assert!(
+            diff_nodes_after_escaped["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("escapes workspace root")
+        );
+
+        let diff_nodes_before_escaped = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":35,"method":"tools/call","params":{"name":"fig_diff_nodes","arguments":{"before":"../outside/escape.fig","after":"inside.fig"}}}"#,
+        );
+        assert_eq!(diff_nodes_before_escaped["result"]["isError"], true);
+        assert!(
+            diff_nodes_before_escaped["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("escapes workspace root")
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_base);
+    }
+
+    #[test]
+    fn handles_json_rpc_error_codes() {
+        let server = test_server();
+
+        let parse_err = call_json(&server, "{not-valid-json");
+        assert_eq!(parse_err["error"]["code"], -32700);
+        assert_eq!(parse_err["id"], Value::Null);
+
+        let unknown_method = call_json(&server, r#"{"jsonrpc":"2.0","id":40,"method":"bogus"}"#);
+        assert_eq!(unknown_method["error"]["code"], -32601);
+
+        let missing_name = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"arguments":{}}}"#,
+        );
+        assert_eq!(missing_name["error"]["code"], -32602);
+
+        let bad_args_type = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"fig_formats","arguments":[]}}"#,
+        );
+        assert_eq!(bad_args_type["error"]["code"], -32602);
+
+        let missing_path = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"fig_info","arguments":{}}}"#,
+        );
+        assert_eq!(missing_path["error"]["code"], -32602);
+
+        let negative_page = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"fig_tree","arguments":{"path":"demo.fig","page_index":-1}}}"#,
+        );
+        assert_eq!(negative_page["error"]["code"], -32602);
+
+        let unknown_tool = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":45,"method":"tools/call","params":{"name":"does_not_exist","arguments":{}}}"#,
+        );
+        assert_eq!(unknown_tool["error"]["code"], -32601);
+    }
+
+    #[test]
+    fn serve_io_handles_multiline_framing_and_skips_blanks_and_notifications() {
+        let server = test_server();
+        let input = concat!(
+            "\n",
+            "   \r\n",
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/list"}"#,
+            "\n",
+        );
+
+        let reader = Cursor::new(input.as_bytes());
+        let mut output = Vec::new();
+        server.serve_io(reader, &mut output).unwrap();
+
+        let text = String::from_utf8(output).unwrap();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 3);
+
+        let r1: Value = serde_json::from_str(lines[0]).unwrap();
+        let r2: Value = serde_json::from_str(lines[1]).unwrap();
+        let r3: Value = serde_json::from_str(lines[2]).unwrap();
+        assert_eq!(r1["id"], 1);
+        assert_eq!(r1["result"]["protocolVersion"], "2025-03-26");
+        assert_eq!(r2["id"], 2);
+        assert_eq!(r2["result"], json!({}));
+        assert_eq!(r3["id"], 3);
+        let expected_count = if cfg!(feature = "render") { 21 } else { 20 };
+        assert_eq!(
+            r3["result"]["tools"].as_array().unwrap().len(),
+            expected_count
+        );
+    }
+
+    #[cfg(feature = "render")]
+    #[test]
+    fn fig_preview_returns_valid_base64_png_image_content() {
+        use base64::Engine as _;
+
+        let server = test_server();
+        let resp = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":80,"method":"tools/call","params":{"name":"fig_preview","arguments":{"path":"demo.fig","page_index":0,"scale":1.0}}}"#,
+        );
+        assert_eq!(resp["result"]["isError"], false);
+        let item = &resp["result"]["content"][0];
+        assert_eq!(item["type"], "image");
+        assert_eq!(item["mimeType"], "image/png");
+        let raw_b64 = item["data"].as_str().unwrap();
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(raw_b64)
+            .unwrap();
+        assert!(decoded.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn enforces_max_result_bytes_and_supports_pagination() {
+        let oversized_vec = vec!["x".repeat(4096); 300];
+        let over = protocol::tool_result_ok_budgeted(
+            Some("fig_tree"),
+            &oversized_vec,
+            protocol::MAX_RESULT_BYTES,
+        )
+        .unwrap();
+        assert_eq!(over["isError"], true);
+        let msg = over["content"][0]["text"].as_str().unwrap();
+        assert!(msg.contains("too large"));
+        assert!(msg.contains("node_types"));
+
+        let server = test_server();
+        let paged = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":60,"method":"tools/call","params":{"name":"fig_tree","arguments":{"path":"demo.fig","cursor":"0","limit":1}}}"#,
+        );
+        assert_eq!(paged["result"]["isError"], false);
+        let body: Value =
+            serde_json::from_str(paged["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["total"], 2);
+        assert_eq!(body["nextCursor"], "1");
+        assert_eq!(body["nodes"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn supports_resources_and_lua_prompts_with_safe_root() {
+        let temp_base = std::env::temp_dir().join("open-pencil-mcp-resources-test");
+        let _ = std::fs::remove_dir_all(&temp_base);
+        let root_dir = temp_base.join("ws");
+        std::fs::create_dir_all(&root_dir).unwrap();
+        std::fs::write(root_dir.join("demo.fig"), b"ok").unwrap();
+
+        let safe_root = SafeRoot::new(&root_dir).unwrap();
+        let server = test_server().with_safe_root(safe_root);
+
+        let list = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":70,"method":"resources/list"}"#,
+        );
+        let resources = list["result"]["resources"].as_array().unwrap();
+        assert_eq!(resources.len(), 1);
+        assert_eq!(resources[0]["uri"], "fig://doc/demo.fig/tree");
+
+        let templates = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":71,"method":"resources/templates/list"}"#,
+        );
+        let template_list = templates["result"]["resourceTemplates"].as_array().unwrap();
+        assert_eq!(template_list.len(), 6);
+        let template_uris: Vec<&str> = template_list
+            .iter()
+            .filter_map(|t| t["uriTemplate"].as_str())
+            .collect();
+        for expected_uri in [
+            "fig://doc/{path}/tree",
+            "fig://doc/{path}/variables",
+            "fig://doc/{path}/tokens/{format}",
+            "fig://doc/{path}/components",
+            "fig://doc/{path}/fonts",
+            "fig://doc/{path}/bindings",
+        ] {
+            assert!(
+                template_uris.contains(&expected_uri),
+                "missing template {expected_uri}"
+            );
+        }
+
+        let read_tree = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":72,"method":"resources/read","params":{"uri":"fig://doc/demo.fig/tree"}}"#,
+        );
+        assert!(
+            read_tree["result"]["contents"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Card")
+        );
+
+        let read_components = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":74,"method":"resources/read","params":{"uri":"fig://doc/demo.fig/components"}}"#,
+        );
+        assert_eq!(
+            read_components["result"]["contents"][0]["mimeType"],
+            "application/json"
+        );
+        assert!(
+            read_components["result"]["contents"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Card")
+        );
+
+        let read_fonts = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":75,"method":"resources/read","params":{"uri":"fig://doc/demo.fig/fonts"}}"#,
+        );
+        assert_eq!(
+            read_fonts["result"]["contents"][0]["mimeType"],
+            "application/json"
+        );
+        assert!(
+            read_fonts["result"]["contents"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Inter")
+        );
+
+        let read_bindings = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":76,"method":"resources/read","params":{"uri":"fig://doc/demo.fig/bindings"}}"#,
+        );
+        assert_eq!(
+            read_bindings["result"]["contents"][0]["mimeType"],
+            "application/json"
+        );
+        assert!(
+            read_bindings["result"]["contents"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("surface/primary")
+        );
+
+        let escape_read = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":73,"method":"resources/read","params":{"uri":"fig://doc/../outside.fig/tree"}}"#,
+        );
+        assert_eq!(escape_read["error"]["code"], -32602);
+
+        for escaped_suffix in ["components", "fonts", "bindings"] {
+            let escaped = call_json(
+                &server,
+                &format!(
+                    r#"{{"jsonrpc":"2.0","id":77,"method":"resources/read","params":{{"uri":"fig://doc/../outside.fig/{escaped_suffix}"}}}}"#
+                ),
+            );
+            assert_eq!(escaped["error"]["code"], -32602);
+        }
+
+        let too_large = resources::read_resource_with_budget(
+            server.engine(),
+            server.plugins(),
+            server.safe_root(),
+            "fig://doc/demo.fig/components",
+            10,
+        );
+        assert!(matches!(
+            too_large,
+            Err(ResourceReadError::TooLarge { limit: 10, .. })
+        ));
+
+        let _ = std::fs::remove_dir_all(&temp_base);
+    }
+
+    #[test]
+    fn calls_all_new_inspection_and_preview_tools() {
+        let server = test_server();
+
+        let node_detail = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":101,"method":"tools/call","params":{"name":"fig_node_detail","arguments":{"path":"demo.fig","node_id":"1:2"}}}"#,
+        );
+        assert_eq!(node_detail["result"]["isError"], false);
+        let detail_text = node_detail["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(detail_text.contains("\"font_family\": \"Inter\""));
+        assert!(detail_text.contains("\"bound_variables\""));
+
+        let page_details = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":102,"method":"tools/call","params":{"name":"fig_page_details","arguments":{"path":"demo.fig","page_index":0,"max_depth":1,"cursor":"0","limit":1}}}"#,
+        );
+        assert_eq!(page_details["result"]["isError"], false);
+        let page_details_body: Value = serde_json::from_str(
+            page_details["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(page_details_body["total"], 2);
+        assert_eq!(page_details_body["nextCursor"], "1");
+        assert_eq!(page_details_body["items"].as_array().unwrap().len(), 1);
+
+        let resolved_vars = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":103,"method":"tools/call","params":{"name":"fig_resolved_variables","arguments":{"path":"demo.fig","mode":"mode:1"}}}"#,
+        );
+        assert_eq!(resolved_vars["result"]["isError"], false);
+        let resolved_text = resolved_vars["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(resolved_text.contains("surface/primary"));
+        assert!(resolved_text.contains("\"mode\": \"mode:1\""));
+
+        let components = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":104,"method":"tools/call","params":{"name":"fig_components","arguments":{"path":"demo.fig","cursor":"0","limit":1}}}"#,
+        );
+        assert_eq!(components["result"]["isError"], false);
+        let components_body: Value =
+            serde_json::from_str(components["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(components_body["total"], 1);
+        assert_eq!(components_body["items"][0]["name"], "Card");
+
+        let bindings = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":105,"method":"tools/call","params":{"name":"fig_bindings","arguments":{"path":"demo.fig","page_index":0,"cursor":"0","limit":1}}}"#,
+        );
+        assert_eq!(bindings["result"]["isError"], false);
+        let bindings_body: Value =
+            serde_json::from_str(bindings["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(bindings_body["total"], 1);
+        assert_eq!(bindings_body["items"][0]["field"], "fills[0].color");
+
+        let fonts = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":106,"method":"tools/call","params":{"name":"fig_fonts","arguments":{"path":"demo.fig"}}}"#,
+        );
+        assert_eq!(fonts["result"]["isError"], false);
+        assert!(
+            fonts["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Inter")
+        );
+
+        let specs = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":107,"method":"tools/call","params":{"name":"fig_specs","arguments":{"path":"demo.fig"}}}"#,
+        );
+        assert_eq!(specs["result"]["isError"], false);
+        assert_eq!(
+            specs["result"]["content"][0]["text"].as_str().unwrap(),
+            "[]"
+        );
+
+        let diff_nodes = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":108,"method":"tools/call","params":{"name":"fig_diff_nodes","arguments":{"before":"a.fig","after":"b.fig","page_index":0}}}"#,
+        );
+        assert_eq!(diff_nodes["result"]["isError"], false);
+        let diff_body: Value =
+            serde_json::from_str(diff_nodes["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(diff_body["page_index"], 0);
+        assert!(diff_body["added"].is_array());
+        assert!(diff_body["removed"].is_array());
+        assert!(diff_body["changed"].is_array());
+
+        let preview_patch = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":109,"method":"tools/call","params":{"name":"fig_preview_patch","arguments":{"path":"demo.fig","ops":[{"op":"rename_node","node_id":"1:2","name":"Updated Card"}]}}}"#,
+        );
+        assert_eq!(preview_patch["result"]["isError"], false);
+        let preview_body: Value = serde_json::from_str(
+            preview_patch["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(preview_body["dry_run"], true);
+        assert_eq!(preview_body["wrote"], false);
+        assert_eq!(preview_body["changed_count"], 1);
+        assert_eq!(preview_body["changes"][0]["field"], "name");
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn http_streamable_endpoint_enforces_bearer_scopes_and_loopback() {
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+
+        let server = std::sync::Arc::new(test_server());
+        let non_loopback = http::HttpServerConfig {
+            bind_addr: "0.0.0.0:8787".parse().unwrap(),
+            allow_non_loopback: false,
+            tokens: Vec::new(),
+        };
+        assert!(matches!(
+            http::start_http_server(std::sync::Arc::clone(&server), non_loopback),
+            Err(http::HttpServerError::NonLoopbackForbidden(_))
+        ));
+
+        let mut cfg = http::HttpServerConfig::loopback_default(0);
+        cfg.tokens = vec![
+            http::ScopedToken {
+                token: "rpc-only".to_owned(),
+                scopes: vec![http::TokenScope::Rpc],
+            },
+            http::ScopedToken {
+                token: "full-mcp".to_owned(),
+                scopes: vec![
+                    http::TokenScope::Mcp,
+                    http::TokenScope::Rpc,
+                    http::TokenScope::Files,
+                ],
+            },
+        ];
+
+        let handle = http::start_http_server(server, cfg).unwrap();
+        let addr = handle.addr();
+
+        let send_http = |token: Option<&str>, body: &str| -> String {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            let auth = token.map_or_else(String::new, |t| format!("Authorization: Bearer {t}\r\n"));
+            let req = format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n{auth}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            stream.read_to_string(&mut resp).unwrap();
+            resp
+        };
+
+        let unauth = send_http(None, r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
+        assert!(unauth.starts_with("HTTP/1.1 401"));
+
+        let forbidden_res = send_http(
+            Some("rpc-only"),
+            r#"{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"fig://doc/demo.fig/tree"}}"#,
+        );
+        assert!(forbidden_res.starts_with("HTTP/1.1 403"));
+
+        let ok_ping = send_http(
+            Some("full-mcp"),
+            r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#,
+        );
+        assert!(ok_ping.starts_with("HTTP/1.1 200"));
+        assert!(ok_ping.contains("\"jsonrpc\":\"2.0\""));
+
+        let notif = send_http(
+            Some("full-mcp"),
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        );
+        assert!(notif.starts_with("HTTP/1.1 202"));
+
+        handle.shutdown();
+    }
+}

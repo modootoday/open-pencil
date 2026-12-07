@@ -7,7 +7,7 @@ created: 2026-12-08T06:32:00Z
 updated: 2026-12-08T06:32:00Z
 rel:
   depends_on: [sot:open-pencil/rust-lua-architecture, adr:open-pencil/20261207203050]
-  governs: [.spec, crates/op-core, crates/op-cli]
+  governs: [.spec, crates/open-pencil-core, crates/open-pencil-cli]
 ---
 
 # Pure-Rust lossless incremental .fig patch engine
@@ -20,7 +20,7 @@ Upstream `master` (`packages/fig/src/record-patch/{entry,fields,index,merge,page
 
 ## Decision
 
-1. Implement a schema-driven lossless Kiwi record patcher inside `crates/op-core/src/patch/` (`mod.rs`, `kiwi_wire.rs`, `scanner.rs`, `container.rs`) reusing existing workspace crates (`open-pencil-fig`, `miniz_oxide = "0.9.1"`, `rawzip = "0.5.3"`) with zero new external dependencies.
+1. Implement a schema-driven lossless Kiwi record patcher inside `crates/open-pencil-core/src/patch/` (`mod.rs`, `kiwi_wire.rs`, `scanner.rs`, `container.rs`) reusing existing workspace crates (`open-pencil-fig`, `miniz_oxide = "0.9.1"`, `rawzip = "0.5.3"`) with zero new external dependencies.
 2. Scan top-level `Message` fields and each `NodeChange` record against the file's embedded `open_pencil_fig::kiwi::Schema`:
    - Copy untouched top-level fields, untouched `nodeChanges` records, and untouched fields within modified records (including nested `TextData`, `Paint`, and `VariableData` fields) verbatim as raw slices.
    - Rewrite only targeted fields (`name`, `visible`, `opacity`, `textData.characters`, solid `fillPaints`, and literal variable values) using dynamic schema field IDs and Kiwi primitives (`varuint`, ZigZag `varint`, exponent-first `float`, null-terminated UTF-8 `string`, `GUID`).
@@ -29,6 +29,6 @@ Upstream `master` (`packages/fig/src/record-patch/{entry,fields,index,merge,page
 
 ## Consequences
 
-- `open-pencil-fig` remains read-only upstream without requiring a fork while `op-core` gains `.fig` write parity (`writable: true`).
+- `open-pencil-fig` remains read-only upstream without requiring a fork while `open-pencil-core` gains `.fig` write parity (`writable: true`).
 - Zero-dependency crate hygiene holds cleanly (`Cargo.lock` stays minimal with no new ZIP/Deflate dependencies).
 - Full scene-graph structural node insertion/deletion remains deferred until needed; record-level in-place patching handles naming, text, paint, visibility, opacity, variable overrides, and lint auto-fixes safely.

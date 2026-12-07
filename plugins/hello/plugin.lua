@@ -9,7 +9,7 @@ return {
       run = function(input)
         return {
           plugin = "hello",
-          formats = op.formats(),
+          formats = openpencil.formats(),
           note = input and input.note or nil,
         }
       end,
@@ -27,7 +27,7 @@ return {
       run = function(args)
         return {
           plugin = "hello",
-          formats = op.formats(),
+          formats = openpencil.formats(),
           note = args and args.note or nil,
         }
       end,

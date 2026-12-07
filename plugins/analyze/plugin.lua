@@ -62,17 +62,17 @@ local function collect_page_details(file, params)
 
   local pages_data = {}
   if target_page ~= nil then
-    local details = unwrap_details(op.page_details(file, target_page, max_depth))
+    local details = unwrap_details(openpencil.page_details(file, target_page, max_depth))
     table.insert(pages_data, {
       page_index = target_page,
       nodes = details,
     })
   else
-    local info = op.info(file)
+    local info = openpencil.info(file)
     local pages = info.pages or {}
     for _, page_meta in ipairs(pages) do
       local idx = page_meta.index or 0
-      local details = unwrap_details(op.page_details(file, idx, max_depth))
+      local details = unwrap_details(openpencil.page_details(file, idx, max_depth))
       table.insert(pages_data, {
         page_index = idx,
         page_name = page_meta.name or "",
@@ -123,15 +123,15 @@ local function run_summary(input)
     target_page = parse_non_negative_int(params.page, "page")
   end
 
-  local info = op.info(file)
-  local vars = op.variables(file)
+  local info = openpencil.info(file)
+  local vars = openpencil.variables(file)
   local overall_kind_counts = {}
   local page_summaries = {}
   local total_nodes = 0
   local overall_max_depth = 0
 
   if target_page ~= nil then
-    local tree = op.tree(file, target_page, nil)
+    local tree = openpencil.tree(file, target_page, nil)
     local summary = analyze_page(tree, overall_kind_counts)
     total_nodes = summary.node_count
     overall_max_depth = summary.max_depth
@@ -139,7 +139,7 @@ local function run_summary(input)
   else
     local pages = info.pages or {}
     for _, page_meta in ipairs(pages) do
-      local tree = op.tree(file, page_meta.index, nil)
+      local tree = openpencil.tree(file, page_meta.index, nil)
       local summary = analyze_page(tree, overall_kind_counts)
       total_nodes = total_nodes + summary.node_count
       if summary.max_depth > overall_max_depth then
@@ -186,7 +186,7 @@ local function run_colors(input)
   local include_hidden = params.include_hidden == true
   local mode = type(params.mode) == "string" and not is_blank(params.mode) and params.mode or nil
   local pages_data = collect_page_details(file, params)
-  local resolved_vars = op.resolved_variables(file, mode)
+  local resolved_vars = openpencil.resolved_variables(file, mode)
 
   local token_by_hex = {}
   local token_colors = {}

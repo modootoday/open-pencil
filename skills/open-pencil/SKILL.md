@@ -5,7 +5,7 @@ description: Headless pure-Rust CLI, lossless .fig patcher, sandboxed Lua 5.4 pl
 
 # OpenPencil (Rust + Lua 5.4 CLI & MCP)
 
-Lightweight single-binary headless tooling built from 4 workspace crates (`op-core`, `op-lua`, `op-mcp`, `op-cli`) and sandboxed Lua 5.4 plugins (`plugins/`).
+Lightweight single-binary headless tooling built from 4 workspace crates (`open-pencil-core`, `open-pencil-lua`, `open-pencil-mcp`, `open-pencil-cli`) and sandboxed Lua 5.4 plugins (`plugins/`).
 
 ## Installation & Feature Profiles
 
@@ -47,9 +47,9 @@ Pass `--json` for structured output and `--root <dir>` to enforce `SafeRoot` sym
 
 ## Lua 5.4 Plugin Workflow
 
-- Manifests live under `plugins/<name>/plugin.lua` with LuaCATS type stubs in `meta/op.d.lua`.
+- Manifests live under `plugins/<name>/plugin.lua` with LuaCATS type stubs in `meta/openpencil.d.lua`.
 - Plugins run inside a fail-closed Lua 5.4 sandbox (`TABLE | STRING | MATH | UTF8`, `io`/`os`/`package`/`debug`/`ffi`/`print`/`warn` disabled, RAII instruction fuel hook cleanup, 32 MiB memory ceiling).
-- Host document access requires explicit `capabilities = { "doc:read" }` (and `"doc:patch"` for `op.patch`). `op.read_text` enforces `SafeRoot` containment and an extension allowlist (`.pen`, `.drawio`, `.dio`, `.mmd`, `.mermaid`, `.svg`, `.json`, `.md`, `.txt`).
+- Host document access requires explicit `capabilities = { "doc:read" }` (and `"doc:patch"` for `openpencil.patch`). `openpencil.read_text` enforces `SafeRoot` containment and an extension allowlist (`.pen`, `.drawio`, `.dio`, `.mmd`, `.mermaid`, `.svg`, `.json`, `.md`, `.txt`).
 - Official plugins:
   - Design & tokens: `hello` (`summary`), `lint` (`check`), `analyze` (`summary`, `colors`, `typography`, `spacing`, `clusters`, `overlaps`), `tokens` (`extract`, `plan_import`), `export` (`outline`).
   - Interchange inspectors: `pen` (`inspect` for `.pen` JSON), `drawio` (`inspect` for `.drawio`/`.dio` XML), `mermaid` (`inspect` for `.mmd`/`.mermaid` diagrams).
