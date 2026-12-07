@@ -1,0 +1,44 @@
+name: Upstream Mirror Sync
+
+on:
+  schedule:
+    - cron: '0 0 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: upstream-mirror-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync upstream master mirror
+    runs-on: ${{ vars.CI_RUNNER_LABEL || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fast-forward master from upstream and inspect crate versions
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/merge-upstream" -f branch=master
+          git fetch origin master
+          upstream_sha="$(git rev-parse origin/master)"
+          crate_manifest="$(git show origin/master:crates/open-pencil/Cargo.toml || true)"
+          {
+            echo "### Upstream Mirror Sync Summary"
+            echo ""
+            echo "- \`origin/master\` tip: \`${upstream_sha}\`"
+            echo ""
+            echo '```toml'
+            echo "$crate_manifest"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

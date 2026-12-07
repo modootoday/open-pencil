@@ -1,0 +1,68 @@
+---
+id: sot:open-pencil/rust-lua-architecture
+title: Lightweight Rust Core and Lua 5.4 Plugin Architecture
+status: active
+verify: specfold check
+owners: ["@myso-kr"]
+created: 2026-12-07T20:30:49Z
+updated: 2026-12-07T20:30:49Z
+rel:
+  depends_on: [sot:open-pencil/structural-conventions, sot:open-pencil/master-baseline-inventory]
+  governs: [.spec]
+---
+
+# Lightweight Rust Core and Lua 5.4 Plugin Architecture
+
+Version 0.1.0. Target architecture on `modootoday/main` replacing the 67-workspace JS/Bun monorepo with a minimal 4-crate Rust engine and sandboxed Lua 5.4 plugin system.
+
+## Rule
+
+### 1. Core vs Plugin Split
+
+1. **Rust Core owns performance, binary fidelity, security, and protocols**:
+   - `.fig` / `.jam` / `.deck` archive & Kiwi decoding (`open-pencil-fig = "0.3.0"`).
+   - Variable collections, modes, aliases, formulas, and layer bindings (`open-pencil-scene-graph = "0.2.0"`).
+   - Canonical scene IR queries, path selectors, deterministic structural diffing, and `SafeRoot` symlink-safe containment.
+   - Native stdio JSON-RPC 2.0 (and optional loopback HTTP/Unix socket) MCP transport and `clap` CLI binary.
+2. **Lua 5.4 Plugins own extensible rules, analysis, and code/token generation**:
+   - Design lint rules (replacing upstream's 17 hardcoded TypeScript rules).
+   - Design analyzers (`colors`, `typography`, `spacing`, `clusters`, `overlaps`).
+   - Design token and code emitters (`css`, `tailwind`, `dtcg`, `jsx`, `html`, `md`).
+   - Custom CLI subcommands and dynamic MCP tools (`plugin:<plugin>:<tool>`).
+
+### 2. Four-Crate Dependency Graph (Inner to Outer)
+
+| Ring | Crate | Key Dependencies | Forbidden Dependencies |
+| --- | --- | --- | --- |
+| 0 (Upstream) | `open-pencil-fig` 0.3.0, `open-pencil-scene-graph` 0.2.0 | crates.io | Any workspace crate |
+| 1 | `crates/op-core` | `open-pencil-fig`, `open-pencil-scene-graph`, `serde`, `serde_json`, `thiserror` | `mlua`, `clap`, network/HTTP, subprocesses |
+| 2 | `crates/op-lua` | `op-core`, `mlua` (`lua54`, `vendored`, `serialize`), `serde_json` | `clap`, MCP transport, `std::process::Command` |
+| 3 | `crates/op-mcp` | `op-core`, `op-lua`, `serde`, `serde_json` | `clap`, UI frameworks |
+| 4 | `crates/op-cli` (bin `openpencil`) | `op-core`, `op-lua`, `op-mcp`, `clap` | Duplicated domain/parser logic |
+
+### 3. Lua 5.4 Sandbox & Plugin Contract
+
+3. **Fail-closed standard library**: Instantiate Lua 5.4 via `mlua` allowing ONLY `StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8`. `io`, `os`, `package`, `debug`, and `ffi` MUST remain absent (`nil`).
+4. **Bounded execution**: Enforce default `32 MiB` memory limit (`lua.set_memory_limit`) and instruction-count hook/fuel ceiling per invocation to prevent infinite loops or OOM DoS from untrusted plugins.
+5. **Capability-gated host bridge (`op`)**:
+   - `op.formats()` -> list supported formats
+   - `op.doc.open(path)` -> opens a `.fig` file strictly inside `SafeRoot` returning an opaque handle or structured summary
+   - `op.doc.pages(handle)`, `op.doc.tree(handle, page, depth)`, `op.doc.find(handle, query)`, `op.doc.variables(handle)`
+6. **Manifest convention (`plugins/<name>/plugin.lua`)**:
+   - Returns `{ name, version, description, commands = { ... }, tools = { ... } }`.
+   - `commands.<cmd>` registers `openpencil plugin run <name> <cmd>`.
+   - `tools.<tool>` registers dynamic MCP tool `plugin:<name>:<tool>` with JSON Schema `input_schema` into `op-mcp`.
+
+### 4. Strict Rust Quality & Binary Hygiene
+
+7. Preserve upstream's strict `[workspace.lints.clippy]` (`unwrap_used`, `expect_used`, `todo`, `unimplemented`, `dbg_macro`, `undocumented_unsafe_blocks`, `use_self`) with `clippy.toml` test exemptions.
+8. Zero Node.js, Bun, V8, Electron, Tauri, or CanvasKit WASM dependencies in the workspace. Target single native static-linked `openpencil` binary under 15 MB stripped (`lto = true`, `codegen-units = 1`, `strip = true`).
+
+## Why
+
+Upstream `master` requires 67 workspaces and 1,494 npm packages (~11 min cold install) because editor UI, Cloud Workers, CanvasKit, and headless CLI/MCP are tightly entangled. Leveraging upstream's already-published pure Rust crates (`open-pencil-fig` + `open-pencil-scene-graph`) plus `mlua` Lua 5.4 delivers instant native startup, strict memory/sandbox safety, and user-extensible CLI/MCP workflows without recompiling Rust.
+
+## Verification
+
+1. `specfold check` passes with zero errors and zero warnings.
+2. When Rust crates land in Phase 1-3, `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace` verify sandbox isolation (`io == nil`, `os == nil`), `SafeRoot` containment, and MCP dynamic plugin dispatch.

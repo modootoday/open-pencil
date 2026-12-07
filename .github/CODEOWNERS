@@ -1,0 +1,8 @@
+# Default governance and engineering ownership for modootoday/main
+* @myso-kr
+/AGENTS.md @myso-kr
+/spec.toml @myso-kr
+/.spec/ @myso-kr
+/.agents/ @myso-kr
+/.github/ @myso-kr
+/verify/ @myso-kr

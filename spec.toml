@@ -1,0 +1,31 @@
+# specfold configuration for modootoday/open-pencil (lightweight Rust core + Lua plugin workspace).
+# Run `specfold explain config` for every key.
+[spec]
+schema = 1
+
+[owners]
+root = "open-pencil"
+
+[local]
+path = ".spec.local"
+
+[files]
+inline_max_bytes = 4194304
+scan_max_bytes = 4194304
+
+[types.adr]
+require_when = { active = ["decision_makers"] }
+
+[types.sot]
+require_when = { active = ["owners"] }
+
+[check]
+d1 = "specific"
+
+[[assets]]
+kind = "instructions"
+path = "AGENTS.md"
+
+[[assets]]
+kind = "rule"
+path = ".agents/rules"

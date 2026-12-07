@@ -1,0 +1,20 @@
+name: Bug Report
+description: Report a reproducible issue in the Rust core, Lua plugin host, MCP server, or CLI.
+title: "fix: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Concise description of the observed vs expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction steps
+      placeholder: |
+        openpencil ...
+    validations:
+      required: true
