@@ -124,14 +124,14 @@ jobs:
         run: |
           set -euo pipefail
           if osv-scanner scan source --help >/dev/null 2>&1; then
-            osv-scanner scan source --config .github/osv-scanner.toml -L Cargo.lock
+            osv-scanner scan source -L Cargo.lock
           else
-            osv-scanner --config .github/osv-scanner.toml -L Cargo.lock
+            osv-scanner -L Cargo.lock
           fi
 
       - name: Generate CycloneDX 1.5 SBOM
         shell: bash
-        run: cargo cyclonedx --format json --spec-version 1.5 --override-filename openpencil-sbom
+        run: cargo cyclonedx --manifest-path crates/op-cli/Cargo.toml --all-features --format json --spec-version 1.5 --override-filename openpencil-sbom
 
   gate:
     name: CI gate

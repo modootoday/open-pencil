@@ -15,9 +15,9 @@ repository = "https://github.com/modootoday/open-pencil"
 publish = false
 
 [workspace.dependencies]
-op-core = { path = "crates/op-core" }
-op-lua = { path = "crates/op-lua" }
-op-mcp = { path = "crates/op-mcp" }
+op-core = { path = "crates/op-core", version = "0.1.0" }
+op-lua = { path = "crates/op-lua", version = "0.1.0" }
+op-mcp = { path = "crates/op-mcp", version = "0.1.0" }
 open-pencil-fig = "0.3.0"
 open-pencil-scene-graph = "0.2.0"
 mlua = { version = "0.12.3", features = ["lua54", "vendored", "serialize"] }

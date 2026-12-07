@@ -31,7 +31,6 @@ allow = [
 [bans]
 multiple-versions = "warn"
 wildcards = "deny"
-allow-wildcard-paths = true
 
 [sources]
 unknown-registry = "deny"

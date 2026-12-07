@@ -92,7 +92,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p dist
-          cargo cyclonedx --manifest-path crates/op-cli/Cargo.toml --format json --spec-version 1.5 --override-filename openpencil-sbom
+          cargo cyclonedx --manifest-path crates/op-cli/Cargo.toml --all-features --format json --spec-version 1.5 --override-filename openpencil-sbom
           cp crates/op-cli/openpencil-sbom.cdx.json dist/openpencil-sbom.cdx.json
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
