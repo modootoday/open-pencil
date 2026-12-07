@@ -1,11 +1,14 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use op_core::{CoreError, DocumentEngine, SafeRoot};
-use op_lua::PluginHostApi;
+use op_core::{CoreError, DocumentEngine, NodeSummary, PatchOp, SafeRoot};
+use op_lua::{PluginCapability, PluginHostApi};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 
-use crate::protocol::{McpToolDefinition, tool_result_err, tool_result_ok};
+use crate::protocol::{
+    MAX_RESULT_BYTES, McpToolDefinition, ToolAnnotations, tool_result_err, tool_result_ok_budgeted,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolDispatchError {
@@ -24,6 +27,7 @@ pub fn core_tool_definitions() -> Vec<McpToolDefinition> {
                 "type": "object",
                 "properties": {},
             }),
+            annotations: ToolAnnotations::read_only(),
         },
         McpToolDefinition {
             name: "fig_info".to_owned(),
@@ -31,16 +35,19 @@ pub fn core_tool_definitions() -> Vec<McpToolDefinition> {
                 "Return document metadata, page summaries, and variable counts for a .fig file"
                     .to_owned(),
             input_schema: path_only_schema("Path to the .fig, .jam, or .deck file"),
+            annotations: ToolAnnotations::read_only(),
         },
         McpToolDefinition {
             name: "fig_pages".to_owned(),
             description: "List pages and occurrence counts in a .fig document".to_owned(),
             input_schema: path_only_schema("Path to the .fig, .jam, or .deck file"),
+            annotations: ToolAnnotations::read_only(),
         },
         McpToolDefinition {
             name: "fig_tree".to_owned(),
-            description: "Return the flattened node hierarchy for a page in a .fig document"
-                .to_owned(),
+            description:
+                "Return the flattened node hierarchy for a page with optional subtree, node_types, and cursor pagination"
+                    .to_owned(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -59,9 +66,28 @@ pub fn core_tool_definitions() -> Vec<McpToolDefinition> {
                         "minimum": 0,
                         "description": "Optional maximum traversal depth from the page root",
                     },
+                    "root_id": {
+                        "type": "string",
+                        "description": "Optional ancestor node ID to extract only its subtree",
+                    },
+                    "node_types": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional node kinds to retain (case-insensitive)",
+                    },
+                    "cursor": {
+                        "type": "string",
+                        "description": "Opaque decimal offset cursor returned as nextCursor",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Maximum number of nodes returned per page",
+                    },
                 },
                 "required": ["path"],
             }),
+            annotations: ToolAnnotations::read_only(),
         },
         McpToolDefinition {
             name: "fig_node".to_owned(),
@@ -86,11 +112,13 @@ pub fn core_tool_definitions() -> Vec<McpToolDefinition> {
                 },
                 "required": ["path", "node_id"],
             }),
+            annotations: ToolAnnotations::read_only(),
         },
         McpToolDefinition {
             name: "fig_find".to_owned(),
-            description: "Search layers by case-insensitive substring across name, id, or kind"
-                .to_owned(),
+            description:
+                "Search layers by case-insensitive substring across name, id, or kind with optional filtering and pagination"
+                    .to_owned(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -107,14 +135,29 @@ pub fn core_tool_definitions() -> Vec<McpToolDefinition> {
                         "minimum": 0,
                         "description": "Optional zero-based page index filter",
                     },
+                    "node_types": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional node kinds to retain (case-insensitive)",
+                    },
+                    "cursor": {
+                        "type": "string",
+                        "description": "Opaque decimal offset cursor",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Maximum items to return",
+                    },
                 },
                 "required": ["path", "query"],
             }),
+            annotations: ToolAnnotations::read_only(),
         },
         McpToolDefinition {
             name: "fig_query".to_owned(),
             description:
-                "Query layers using structured selectors (kind:, type:, name:, id:, #, or *)"
+                "Query layers using structured selectors (kind:, type:, name:, id:, #, or *) with optional pagination"
                     .to_owned(),
             input_schema: json!({
                 "type": "object",
@@ -132,15 +175,31 @@ pub fn core_tool_definitions() -> Vec<McpToolDefinition> {
                         "minimum": 0,
                         "description": "Optional zero-based page index filter",
                     },
+                    "node_types": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "Optional node kinds to retain (case-insensitive)",
+                    },
+                    "cursor": {
+                        "type": "string",
+                        "description": "Opaque decimal offset cursor",
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "description": "Maximum items to return",
+                    },
                 },
                 "required": ["path", "selector"],
             }),
+            annotations: ToolAnnotations::read_only(),
         },
         McpToolDefinition {
             name: "fig_variables".to_owned(),
             description: "List variable collections and design tokens in a .fig document"
                 .to_owned(),
             input_schema: path_only_schema("Path to the .fig, .jam, or .deck file"),
+            annotations: ToolAnnotations::read_only(),
         },
         McpToolDefinition {
             name: "fig_diff".to_owned(),
@@ -166,6 +225,38 @@ pub fn core_tool_definitions() -> Vec<McpToolDefinition> {
                 },
                 "required": ["before", "after"],
             }),
+            annotations: ToolAnnotations::read_only(),
+        },
+        McpToolDefinition {
+            name: "fig_patch".to_owned(),
+            description:
+                "Losslessly patch targeted fields inside a .fig document (defaults to dry_run: true)"
+                    .to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Path to the input .fig file",
+                    },
+                    "output": {
+                        "type": "string",
+                        "description": "Optional output .fig path (defaults to in-place target when dry_run is false)",
+                    },
+                    "ops": {
+                        "type": "array",
+                        "items": { "type": "object" },
+                        "description": "Array of PatchOp objects (rename_node, set_text, set_visible, set_opacity, set_solid_fill, set_variable_*)",
+                    },
+                    "dry_run": {
+                        "type": "boolean",
+                        "default": true,
+                        "description": "Validate and preview changes without modifying disk (default true)",
+                    },
+                },
+                "required": ["path", "ops"],
+            }),
+            annotations: ToolAnnotations::mutating(),
         },
     ]
 }
@@ -173,11 +264,21 @@ pub fn core_tool_definitions() -> Vec<McpToolDefinition> {
 #[must_use]
 pub fn all_tool_definitions<P: PluginHostApi>(plugins: &P) -> Vec<McpToolDefinition> {
     let mut defs = core_tool_definitions();
+    let plugin_metas = plugins.list_plugins();
     for spec in plugins.list_mcp_tools() {
+        let can_patch = plugin_metas
+            .iter()
+            .find(|p| p.name == spec.plugin)
+            .is_some_and(|p| p.capabilities.contains(&PluginCapability::DocPatch));
         defs.push(McpToolDefinition {
             name: spec.full_name,
             description: spec.description,
             input_schema: spec.input_schema,
+            annotations: if can_patch {
+                ToolAnnotations::mutating()
+            } else {
+                ToolAnnotations::read_only()
+            },
         });
     }
     defs
@@ -198,61 +299,40 @@ pub fn dispatch_tool_call<D: DocumentEngine, P: PluginHostApi>(
 
     if name.starts_with("plugin:") {
         return match plugins.call_mcp_tool(name, Value::Object(args)) {
-            Ok(value) => serialize_tool_success(&value),
+            Ok(value) => serialize_tool_success(Some(name), &value),
             Err(err) => Ok(tool_result_err(err.to_string())),
         };
     }
 
     match name {
-        "fig_formats" => serialize_tool_success(&engine.formats()),
+        "fig_formats" => serialize_tool_success(Some(name), &engine.formats()),
         "fig_info" => {
             let path = required_non_empty_str(&args, "path")?;
             let result = resolve_path(safe_root, &path).and_then(|resolved| engine.info(&resolved));
-            core_result_to_mcp(result)
+            core_result_to_mcp(Some(name), result)
         }
         "fig_pages" => {
             let path = required_non_empty_str(&args, "path")?;
             let result =
                 resolve_path(safe_root, &path).and_then(|resolved| engine.pages(&resolved));
-            core_result_to_mcp(result)
+            core_result_to_mcp(Some(name), result)
         }
-        "fig_tree" => {
-            let path = required_non_empty_str(&args, "path")?;
-            let page_index = usize_or_default(&args, "page_index", 0)?;
-            let max_depth = optional_usize(&args, "max_depth")?;
-            let result = resolve_path(safe_root, &path)
-                .and_then(|resolved| engine.tree(&resolved, page_index, max_depth));
-            core_result_to_mcp(result)
-        }
+        "fig_tree" => dispatch_fig_tree(engine, safe_root, &args, name),
         "fig_node" => {
             let path = required_non_empty_str(&args, "path")?;
             let page_index = usize_or_default(&args, "page_index", 0)?;
             let node_id = required_non_empty_str(&args, "node_id")?;
             let result = resolve_path(safe_root, &path)
                 .and_then(|resolved| engine.node(&resolved, page_index, &node_id));
-            core_result_to_mcp(result)
+            core_result_to_mcp(Some(name), result)
         }
-        "fig_find" => {
-            let path = required_non_empty_str(&args, "path")?;
-            let query = required_str(&args, "query")?;
-            let page_index = optional_usize(&args, "page_index")?;
-            let result = resolve_path(safe_root, &path)
-                .and_then(|resolved| engine.find(&resolved, &query, page_index));
-            core_result_to_mcp(result)
-        }
-        "fig_query" => {
-            let path = required_non_empty_str(&args, "path")?;
-            let selector = required_str(&args, "selector")?;
-            let page_index = optional_usize(&args, "page_index")?;
-            let result = resolve_path(safe_root, &path)
-                .and_then(|resolved| engine.query(&resolved, &selector, page_index));
-            core_result_to_mcp(result)
-        }
+        "fig_find" => dispatch_fig_find(engine, safe_root, &args, name),
+        "fig_query" => dispatch_fig_query(engine, safe_root, &args, name),
         "fig_variables" => {
             let path = required_non_empty_str(&args, "path")?;
             let result =
                 resolve_path(safe_root, &path).and_then(|resolved| engine.variables(&resolved));
-            core_result_to_mcp(result)
+            core_result_to_mcp(Some(name), result)
         }
         "fig_diff" => {
             let before = required_non_empty_str(&args, "before")?;
@@ -263,12 +343,207 @@ pub fn dispatch_tool_call<D: DocumentEngine, P: PluginHostApi>(
                     engine.diff_files(&before_resolved, &after_resolved, page_index)
                 })
             });
-            core_result_to_mcp(result)
+            core_result_to_mcp(Some(name), result)
         }
+        "fig_patch" => dispatch_fig_patch(engine, safe_root, &args, name),
         other => Err(ToolDispatchError::UnknownTool(format!(
             "unknown tool: {other}"
         ))),
     }
+}
+
+fn dispatch_fig_tree<D: DocumentEngine>(
+    engine: &D,
+    safe_root: Option<&SafeRoot>,
+    args: &Map<String, Value>,
+    tool_name: &str,
+) -> Result<Value, ToolDispatchError> {
+    let path = required_non_empty_str(args, "path")?;
+    let page_index = usize_or_default(args, "page_index", 0)?;
+    let max_depth = optional_usize(args, "max_depth")?;
+    let root_id = optional_non_empty_str(args, "root_id")?;
+    let node_types = optional_upper_set(args, "node_types")?;
+    let cursor = optional_cursor(args)?;
+    let limit = optional_positive_usize(args, "limit")?;
+
+    let mut tree = match resolve_path(safe_root, &path)
+        .and_then(|resolved| engine.tree(&resolved, page_index, max_depth))
+    {
+        Ok(tree) => tree,
+        Err(err) => return Ok(tool_result_err(err.to_string())),
+    };
+
+    if let Some(target_root) = root_id.as_deref() {
+        tree.nodes = extract_subtree(&tree.nodes, target_root);
+        if tree.nodes.is_empty() {
+            return Ok(tool_result_err(
+                CoreError::NotFound(format!("root_id `{target_root}`")).to_string(),
+            ));
+        }
+    }
+
+    if let Some(allowed) = node_types.as_ref() {
+        tree.nodes
+            .retain(|node| allowed.contains(&node.kind.to_ascii_uppercase()));
+    }
+
+    if cursor.is_some() || limit.is_some() {
+        let total = tree.nodes.len();
+        let start = cursor.unwrap_or(0).min(total);
+        let end = limit.map_or(total, |count| start.saturating_add(count).min(total));
+        let next_cursor = (end < total).then(|| end.to_string());
+        let payload = json!({
+            "page_index": tree.page_index,
+            "page_name": tree.page_name,
+            "total": total,
+            "nextCursor": next_cursor,
+            "nodes": &tree.nodes[start..end],
+        });
+        return serialize_tool_success(Some(tool_name), &payload);
+    }
+
+    serialize_tool_success(Some(tool_name), &tree)
+}
+
+fn dispatch_fig_find<D: DocumentEngine>(
+    engine: &D,
+    safe_root: Option<&SafeRoot>,
+    args: &Map<String, Value>,
+    tool_name: &str,
+) -> Result<Value, ToolDispatchError> {
+    let path = required_non_empty_str(args, "path")?;
+    let query = required_str(args, "query")?;
+    let page_index = optional_usize(args, "page_index")?;
+    let node_types = optional_upper_set(args, "node_types")?;
+    let cursor = optional_cursor(args)?;
+    let limit = optional_positive_usize(args, "limit")?;
+
+    let mut matches = match resolve_path(safe_root, &path)
+        .and_then(|resolved| engine.find(&resolved, &query, page_index))
+    {
+        Ok(items) => items,
+        Err(err) => return Ok(tool_result_err(err.to_string())),
+    };
+
+    if let Some(allowed) = node_types.as_ref() {
+        matches.retain(|m| allowed.contains(&m.kind.to_ascii_uppercase()));
+    }
+
+    paginate_matches(tool_name, &matches, cursor, limit)
+}
+
+fn dispatch_fig_query<D: DocumentEngine>(
+    engine: &D,
+    safe_root: Option<&SafeRoot>,
+    args: &Map<String, Value>,
+    tool_name: &str,
+) -> Result<Value, ToolDispatchError> {
+    let path = required_non_empty_str(args, "path")?;
+    let selector = required_str(args, "selector")?;
+    let page_index = optional_usize(args, "page_index")?;
+    let node_types = optional_upper_set(args, "node_types")?;
+    let cursor = optional_cursor(args)?;
+    let limit = optional_positive_usize(args, "limit")?;
+
+    let mut matches = match resolve_path(safe_root, &path)
+        .and_then(|resolved| engine.query(&resolved, &selector, page_index))
+    {
+        Ok(items) => items,
+        Err(err) => return Ok(tool_result_err(err.to_string())),
+    };
+
+    if let Some(allowed) = node_types.as_ref() {
+        matches.retain(|m| allowed.contains(&m.kind.to_ascii_uppercase()));
+    }
+
+    paginate_matches(tool_name, &matches, cursor, limit)
+}
+
+fn dispatch_fig_patch<D: DocumentEngine>(
+    engine: &D,
+    safe_root: Option<&SafeRoot>,
+    args: &Map<String, Value>,
+    tool_name: &str,
+) -> Result<Value, ToolDispatchError> {
+    let path = required_non_empty_str(args, "path")?;
+    let output = optional_non_empty_str(args, "output")?;
+    let dry_run = match args.get("dry_run") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(flag)) => *flag,
+        Some(_) => {
+            return Err(ToolDispatchError::InvalidParams(
+                "argument `dry_run` must be a boolean".to_owned(),
+            ));
+        }
+    };
+    let ops_val = args.get("ops").ok_or_else(|| {
+        ToolDispatchError::InvalidParams("missing array argument `ops`".to_owned())
+    })?;
+    let ops: Vec<PatchOp> = serde_json::from_value(ops_val.clone())
+        .map_err(|err| ToolDispatchError::InvalidParams(format!("invalid `ops` array: {err}")))?;
+
+    let resolved_in = match resolve_path(safe_root, &path) {
+        Ok(p) => p,
+        Err(err) => return Ok(tool_result_err(err.to_string())),
+    };
+    let resolved_out = match output {
+        Some(out_raw) => match resolve_path(safe_root, &out_raw) {
+            Ok(p) => Some(p),
+            Err(err) => return Ok(tool_result_err(err.to_string())),
+        },
+        None => None,
+    };
+
+    let result = engine.patch_file(&resolved_in, resolved_out.as_deref(), &ops, dry_run);
+    core_result_to_mcp(Some(tool_name), result)
+}
+
+fn paginate_matches(
+    tool_name: &str,
+    matches: &[op_core::LayerMatch],
+    cursor: Option<usize>,
+    limit: Option<usize>,
+) -> Result<Value, ToolDispatchError> {
+    if cursor.is_some() || limit.is_some() {
+        let total = matches.len();
+        let start = cursor.unwrap_or(0).min(total);
+        let end = limit.map_or(total, |count| start.saturating_add(count).min(total));
+        let next_cursor = (end < total).then(|| end.to_string());
+        let payload = json!({
+            "items": &matches[start..end],
+            "total": total,
+            "nextCursor": next_cursor,
+        });
+        serialize_tool_success(Some(tool_name), &payload)
+    } else {
+        serialize_tool_success(Some(tool_name), &matches)
+    }
+}
+
+fn extract_subtree(nodes: &[NodeSummary], root_id: &str) -> Vec<NodeSummary> {
+    let mut out = Vec::new();
+    let mut root_depth = None;
+    for node in nodes {
+        match root_depth {
+            None => {
+                if node.id == root_id {
+                    root_depth = Some(node.depth);
+                    let mut copy = node.clone();
+                    copy.depth = 0;
+                    out.push(copy);
+                }
+            }
+            Some(base_depth) => {
+                if node.depth <= base_depth {
+                    break;
+                }
+                let mut copy = node.clone();
+                copy.depth = node.depth.saturating_sub(base_depth);
+                out.push(copy);
+            }
+        }
+    }
+    out
 }
 
 fn path_only_schema(description: &str) -> Value {
@@ -292,18 +567,21 @@ fn resolve_path(safe_root: Option<&SafeRoot>, raw: &str) -> Result<PathBuf, Core
 }
 
 fn core_result_to_mcp<T: Serialize>(
+    tool_name: Option<&str>,
     result: Result<T, CoreError>,
 ) -> Result<Value, ToolDispatchError> {
     match result {
-        Ok(value) => serialize_tool_success(&value),
+        Ok(value) => serialize_tool_success(tool_name, &value),
         Err(err) => Ok(tool_result_err(err.to_string())),
     }
 }
 
-fn serialize_tool_success<T: Serialize>(value: &T) -> Result<Value, ToolDispatchError> {
-    let pretty = serde_json::to_string_pretty(value)
-        .map_err(|err| ToolDispatchError::Internal(format!("serialization error: {err}")))?;
-    Ok(tool_result_ok(pretty))
+pub(crate) fn serialize_tool_success<T: Serialize>(
+    tool_name: Option<&str>,
+    value: &T,
+) -> Result<Value, ToolDispatchError> {
+    tool_result_ok_budgeted(tool_name, value, MAX_RESULT_BYTES)
+        .map_err(|err| ToolDispatchError::Internal(format!("serialization error: {err}")))
 }
 
 fn required_str(args: &Map<String, Value>, key: &str) -> Result<String, ToolDispatchError> {
@@ -326,6 +604,22 @@ fn required_non_empty_str(
     Ok(value)
 }
 
+fn optional_non_empty_str(
+    args: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<String>, ToolDispatchError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if !s.trim().is_empty() => Ok(Some(s.clone())),
+        Some(Value::String(_)) => Err(ToolDispatchError::InvalidParams(format!(
+            "argument `{key}` must not be empty"
+        ))),
+        Some(_) => Err(ToolDispatchError::InvalidParams(format!(
+            "argument `{key}` must be a string"
+        ))),
+    }
+}
+
 fn optional_usize(
     args: &Map<String, Value>,
     key: &str,
@@ -343,6 +637,55 @@ fn optional_usize(
             }),
         Some(_) => Err(ToolDispatchError::InvalidParams(format!(
             "argument `{key}` must be a non-negative integer"
+        ))),
+    }
+}
+
+fn optional_positive_usize(
+    args: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<usize>, ToolDispatchError> {
+    match optional_usize(args, key)? {
+        Some(0) => Err(ToolDispatchError::InvalidParams(format!(
+            "argument `{key}` must be at least 1"
+        ))),
+        other => Ok(other),
+    }
+}
+
+fn optional_cursor(args: &Map<String, Value>) -> Result<Option<usize>, ToolDispatchError> {
+    match args.get("cursor") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => s
+            .parse::<usize>()
+            .map(Some)
+            .map_err(|_| ToolDispatchError::InvalidParams(format!("invalid `cursor` value `{s}`"))),
+        Some(_) => Err(ToolDispatchError::InvalidParams(
+            "argument `cursor` must be a string".to_owned(),
+        )),
+    }
+}
+
+fn optional_upper_set(
+    args: &Map<String, Value>,
+    key: &str,
+) -> Result<Option<HashSet<String>>, ToolDispatchError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(items)) => {
+            let mut set = HashSet::new();
+            for item in items {
+                let Value::String(s) = item else {
+                    return Err(ToolDispatchError::InvalidParams(format!(
+                        "argument `{key}` entries must be strings"
+                    )));
+                };
+                set.insert(s.to_ascii_uppercase());
+            }
+            Ok(Some(set))
+        }
+        Some(_) => Err(ToolDispatchError::InvalidParams(format!(
+            "argument `{key}` must be an array of strings"
         ))),
     }
 }

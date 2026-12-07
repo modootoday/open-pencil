@@ -6,12 +6,17 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+default = []
+http = ["dep:tiny_http_dh"]
+
 [dependencies]
 op-core.workspace = true
 op-lua.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tiny_http_dh = { workspace = true, optional = true }
 
 [lints]
 workspace = true

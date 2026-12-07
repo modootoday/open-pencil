@@ -1,13 +1,17 @@
+#[cfg(feature = "http")]
+pub mod http;
 pub mod protocol;
+pub mod resources;
 pub mod tools;
 pub mod transport;
 
 use op_core::{DocumentEngine, SafeRoot};
-use op_lua::PluginHostApi;
+use op_lua::{PluginError, PluginHostApi};
 use protocol::{
     INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST, JsonRpcRequest, JsonRpcResponse,
-    MCP_PROTOCOL_VERSION, METHOD_NOT_FOUND, PARSE_ERROR,
+    MCP_PROTOCOL_VERSION, METHOD_NOT_FOUND, McpPromptArgument, McpPromptDefinition, PARSE_ERROR,
 };
+use resources::{ResourceReadError, list_resource_templates, list_resources, read_resource};
 use serde_json::{Value, json};
 use tools::{ToolDispatchError, all_tool_definitions, dispatch_tool_call};
 
@@ -81,7 +85,9 @@ impl<D: DocumentEngine, P: PluginHostApi> McpServer<D, P> {
                         "version": env!("CARGO_PKG_VERSION"),
                     },
                     "capabilities": {
-                        "tools": {}
+                        "tools": {},
+                        "resources": {},
+                        "prompts": {}
                     }
                 }),
             ),
@@ -90,6 +96,17 @@ impl<D: DocumentEngine, P: PluginHostApi> McpServer<D, P> {
                 JsonRpcResponse::ok(id, json!({ "tools": tools }))
             }
             "tools/call" => self.handle_tools_call(id, &req.params),
+            "resources/list" => {
+                let items = list_resources(self.safe_root.as_ref());
+                JsonRpcResponse::ok(id, json!({ "resources": items }))
+            }
+            "resources/templates/list" => {
+                let templates = list_resource_templates();
+                JsonRpcResponse::ok(id, json!({ "resourceTemplates": templates }))
+            }
+            "resources/read" => self.handle_resources_read(id, &req.params),
+            "prompts/list" => self.handle_prompts_list(id),
+            "prompts/get" => self.handle_prompts_get(id, &req.params),
             other => JsonRpcResponse::err(
                 id,
                 METHOD_NOT_FOUND,
@@ -97,6 +114,112 @@ impl<D: DocumentEngine, P: PluginHostApi> McpServer<D, P> {
             ),
         };
         serde_json::to_string(&response).ok()
+    }
+
+    fn handle_resources_read(&self, id: Value, params: &Value) -> JsonRpcResponse {
+        let Some(params_obj) = params.as_object() else {
+            return JsonRpcResponse::err(id, INVALID_PARAMS, "invalid params: expected object");
+        };
+        let Some(uri) = params_obj
+            .get("uri")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return JsonRpcResponse::err(
+                id,
+                INVALID_PARAMS,
+                "invalid params: missing string `uri`",
+            );
+        };
+
+        match read_resource(&self.engine, &self.plugins, self.safe_root.as_ref(), uri) {
+            Ok(result) => JsonRpcResponse::ok(id, result),
+            Err(ResourceReadError::InvalidUri(msg) | ResourceReadError::NotFound(msg)) => {
+                JsonRpcResponse::err(id, INVALID_PARAMS, msg)
+            }
+            Err(ResourceReadError::TooLarge { bytes, limit }) => JsonRpcResponse::err(
+                id,
+                INVALID_PARAMS,
+                format!(
+                    "resource `{uri}` exceeds byte limit ({}KB > {}KB)",
+                    bytes / 1024,
+                    limit / 1024
+                ),
+            ),
+            Err(ResourceReadError::Internal(msg)) => JsonRpcResponse::err(id, INTERNAL_ERROR, msg),
+        }
+    }
+
+    fn handle_prompts_list(&self, id: Value) -> JsonRpcResponse {
+        let prompts: Vec<McpPromptDefinition> = self
+            .plugins
+            .list_prompts()
+            .into_iter()
+            .map(|p| McpPromptDefinition {
+                name: p.full_name,
+                description: p.description,
+                arguments: p
+                    .arguments
+                    .into_iter()
+                    .map(|a| McpPromptArgument {
+                        name: a.name,
+                        description: a.description,
+                        required: a.required,
+                    })
+                    .collect(),
+            })
+            .collect();
+        JsonRpcResponse::ok(id, json!({ "prompts": prompts }))
+    }
+
+    fn handle_prompts_get(&self, id: Value, params: &Value) -> JsonRpcResponse {
+        let Some(params_obj) = params.as_object() else {
+            return JsonRpcResponse::err(id, INVALID_PARAMS, "invalid params: expected object");
+        };
+        let Some(name) = params_obj
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+        else {
+            return JsonRpcResponse::err(
+                id,
+                INVALID_PARAMS,
+                "invalid params: missing string `name`",
+            );
+        };
+        let arguments = match params_obj.get("arguments") {
+            None | Some(Value::Null) => Value::Object(serde_json::Map::new()),
+            Some(obj @ Value::Object(_)) => obj.clone(),
+            Some(_) => {
+                return JsonRpcResponse::err(
+                    id,
+                    INVALID_PARAMS,
+                    "invalid params: `arguments` must be an object",
+                );
+            }
+        };
+
+        match self.plugins.get_prompt(name, arguments) {
+            Ok(messages) => {
+                let mapped: Vec<Value> = messages
+                    .into_iter()
+                    .map(|m| {
+                        json!({
+                            "role": m.role,
+                            "content": {
+                                "type": "text",
+                                "text": m.content,
+                            }
+                        })
+                    })
+                    .collect();
+                JsonRpcResponse::ok(id, json!({ "messages": mapped }))
+            }
+            Err(PluginError::PromptNotFound(msg)) => {
+                JsonRpcResponse::err(id, INVALID_PARAMS, format!("unknown prompt `{msg}`"))
+            }
+            Err(err) => JsonRpcResponse::err(id, INTERNAL_ERROR, err.to_string()),
+        }
     }
 
     fn handle_tools_call(&self, id: Value, params: &Value) -> JsonRpcResponse {
@@ -176,7 +299,10 @@ mod tests {
         let init = call_json(&server, r#"{"jsonrpc":"2.0","id":2,"method":"initialize"}"#);
         assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
         assert_eq!(init["result"]["serverInfo"]["name"], "open-pencil-mcp");
-        assert_eq!(init["result"]["capabilities"], json!({ "tools": {} }));
+        assert_eq!(
+            init["result"]["capabilities"],
+            json!({ "tools": {}, "resources": {}, "prompts": {} })
+        );
 
         let notif = server.handle_line(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#);
         assert!(notif.is_none());
@@ -199,11 +325,26 @@ mod tests {
             "fig_query",
             "fig_variables",
             "fig_diff",
+            "fig_patch",
             "plugin:hello:summary",
         ] {
             assert!(names.contains(&expected), "missing tool {expected}");
         }
-        assert_eq!(tools.len(), 10);
+        assert_eq!(tools.len(), 11);
+
+        for tool in tools {
+            assert!(
+                tool["annotations"]["readOnlyHint"].is_boolean(),
+                "missing annotations on tool {}",
+                tool["name"]
+            );
+            if tool["name"] == "fig_patch" {
+                assert_eq!(tool["annotations"]["readOnlyHint"], false);
+                assert_eq!(tool["annotations"]["destructiveHint"], true);
+            } else {
+                assert_eq!(tool["annotations"]["readOnlyHint"], true);
+            }
+        }
     }
 
     #[test]
@@ -466,6 +607,158 @@ mod tests {
         assert_eq!(r2["id"], 2);
         assert_eq!(r2["result"], json!({}));
         assert_eq!(r3["id"], 3);
-        assert_eq!(r3["result"]["tools"].as_array().unwrap().len(), 10);
+        assert_eq!(r3["result"]["tools"].as_array().unwrap().len(), 11);
+    }
+
+    #[test]
+    fn enforces_max_result_bytes_and_supports_pagination() {
+        let oversized_vec = vec!["x".repeat(4096); 300];
+        let over = protocol::tool_result_ok_budgeted(
+            Some("fig_tree"),
+            &oversized_vec,
+            protocol::MAX_RESULT_BYTES,
+        )
+        .unwrap();
+        assert_eq!(over["isError"], true);
+        let msg = over["content"][0]["text"].as_str().unwrap();
+        assert!(msg.contains("too large"));
+        assert!(msg.contains("node_types"));
+
+        let server = test_server();
+        let paged = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":60,"method":"tools/call","params":{"name":"fig_tree","arguments":{"path":"demo.fig","cursor":"0","limit":1}}}"#,
+        );
+        assert_eq!(paged["result"]["isError"], false);
+        let body: Value =
+            serde_json::from_str(paged["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["total"], 2);
+        assert_eq!(body["nextCursor"], "1");
+        assert_eq!(body["nodes"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn supports_resources_and_lua_prompts_with_safe_root() {
+        let temp_base = std::env::temp_dir().join("op-mcp-resources-test");
+        let _ = std::fs::remove_dir_all(&temp_base);
+        let root_dir = temp_base.join("ws");
+        std::fs::create_dir_all(&root_dir).unwrap();
+        std::fs::write(root_dir.join("demo.fig"), b"ok").unwrap();
+
+        let safe_root = SafeRoot::new(&root_dir).unwrap();
+        let server = test_server().with_safe_root(safe_root);
+
+        let list = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":70,"method":"resources/list"}"#,
+        );
+        let resources = list["result"]["resources"].as_array().unwrap();
+        assert_eq!(resources.len(), 1);
+        assert_eq!(resources[0]["uri"], "fig://doc/demo.fig/tree");
+
+        let templates = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":71,"method":"resources/templates/list"}"#,
+        );
+        assert_eq!(
+            templates["result"]["resourceTemplates"]
+                .as_array()
+                .unwrap()
+                .len(),
+            3
+        );
+
+        let read_tree = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":72,"method":"resources/read","params":{"uri":"fig://doc/demo.fig/tree"}}"#,
+        );
+        assert!(
+            read_tree["result"]["contents"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Card")
+        );
+
+        let escape_read = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":73,"method":"resources/read","params":{"uri":"fig://doc/../outside.fig/tree"}}"#,
+        );
+        assert_eq!(escape_read["error"]["code"], -32602);
+
+        let _ = std::fs::remove_dir_all(&temp_base);
+    }
+
+    #[cfg(feature = "http")]
+    #[test]
+    fn http_streamable_endpoint_enforces_bearer_scopes_and_loopback() {
+        use std::io::{Read, Write};
+        use std::net::TcpStream;
+
+        let server = std::sync::Arc::new(test_server());
+        let non_loopback = http::HttpServerConfig {
+            bind_addr: "0.0.0.0:8787".parse().unwrap(),
+            allow_non_loopback: false,
+            tokens: Vec::new(),
+        };
+        assert!(matches!(
+            http::start_http_server(std::sync::Arc::clone(&server), non_loopback),
+            Err(http::HttpServerError::NonLoopbackForbidden(_))
+        ));
+
+        let mut cfg = http::HttpServerConfig::loopback_default(0);
+        cfg.tokens = vec![
+            http::ScopedToken {
+                token: "rpc-only".to_owned(),
+                scopes: vec![http::TokenScope::Rpc],
+            },
+            http::ScopedToken {
+                token: "full-mcp".to_owned(),
+                scopes: vec![
+                    http::TokenScope::Mcp,
+                    http::TokenScope::Rpc,
+                    http::TokenScope::Files,
+                ],
+            },
+        ];
+
+        let handle = http::start_http_server(server, cfg).unwrap();
+        let addr = handle.addr();
+
+        let send_http = |token: Option<&str>, body: &str| -> String {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            let auth = token.map_or_else(String::new, |t| format!("Authorization: Bearer {t}\r\n"));
+            let req = format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n{auth}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            stream.read_to_string(&mut resp).unwrap();
+            resp
+        };
+
+        let unauth = send_http(None, r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
+        assert!(unauth.starts_with("HTTP/1.1 401"));
+
+        let forbidden_res = send_http(
+            Some("rpc-only"),
+            r#"{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"fig://doc/demo.fig/tree"}}"#,
+        );
+        assert!(forbidden_res.starts_with("HTTP/1.1 403"));
+
+        let ok_ping = send_http(
+            Some("full-mcp"),
+            r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#,
+        );
+        assert!(ok_ping.starts_with("HTTP/1.1 200"));
+        assert!(ok_ping.contains("\"jsonrpc\":\"2.0\""));
+
+        let notif = send_http(
+            Some("full-mcp"),
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+        );
+        assert!(notif.starts_with("HTTP/1.1 202"));
+
+        handle.shutdown();
     }
 }

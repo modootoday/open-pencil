@@ -14,4 +14,6 @@ pub enum CliError {
     Io(#[from] std::io::Error),
     #[error("mcp subcommand requires stdio transport; call run_mcp_with or run_mcp_stdio")]
     McpStdioRequired,
+    #[error("HTTP configuration error: {0}")]
+    Http(String),
 }
