@@ -1,0 +1,35 @@
+return {
+  name = "hello",
+  version = "0.1.0",
+  description = "Example OpenPencil Lua 5.4 plugin",
+  commands = {
+    summary = {
+      description = "Return supported formats summary",
+      run = function(input)
+        return {
+          plugin = "hello",
+          formats = op.formats(),
+          note = input and input.note or nil,
+        }
+      end,
+    },
+  },
+  tools = {
+    summary = {
+      description = "Return supported formats summary via MCP",
+      input_schema = {
+        type = "object",
+        properties = {
+          note = { type = "string" },
+        },
+      },
+      run = function(args)
+        return {
+          plugin = "hello",
+          formats = op.formats(),
+          note = args and args.note or nil,
+        }
+      end,
+    },
+  },
+}

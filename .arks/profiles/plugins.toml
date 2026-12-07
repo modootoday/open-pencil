@@ -1,0 +1,6 @@
+name = "plugins"
+include = [
+  "plugins/**",
+  ".spec/**",
+]
+exclude = ["target/**"]

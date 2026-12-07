@@ -26,4 +26,5 @@ Build and maintain a lightweight **Rust Core + Lua 5.4 Plugin** CLI and MCP work
 | CI/CD, runners & rulesets | `.spec/sot/delivery-and-ci.sot.md` |
 | Master branch exhaustive inventory | `.spec/sot/master-baseline-inventory.sot.md` |
 | Rust Core + Lua Plugin architecture | `.spec/sot/rust-lua-architecture.sot.md` |
+| Arks Kinetic parallel swarm workflow | `.spec/sot/kinetic-swarm-workflow.sot.md` |
 | Upstream sync runbook | `.spec/runbook/upstream-sync-and-crate-upgrade.runbook.md` |

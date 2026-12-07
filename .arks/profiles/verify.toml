@@ -1,0 +1,8 @@
+name = "verify"
+include = [
+  "deny.toml",
+  "verify/**",
+  ".github/**",
+  ".spec/**",
+]
+exclude = ["target/**"]

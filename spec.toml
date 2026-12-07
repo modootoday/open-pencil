@@ -6,6 +6,11 @@ schema = 1
 [owners]
 root = "open-pencil"
 
+[[owners.kinds]]
+pattern = "crates/*"
+id = "{1}"
+manifest = true
+
 [local]
 path = ".spec.local"
 

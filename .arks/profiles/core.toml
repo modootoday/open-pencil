@@ -1,0 +1,10 @@
+name = "core"
+include = [
+  "Cargo.toml",
+  "Cargo.lock",
+  "rust-toolchain.toml",
+  "clippy.toml",
+  "rustfmt.toml",
+  "crates/op-core/**",
+]
+exclude = ["target/**"]
