@@ -39,6 +39,24 @@ pub fn list_resource_templates() -> Vec<McpResourceTemplateDefinition> {
                 .to_owned(),
             mime_type: "text/plain".to_owned(),
         },
+        McpResourceTemplateDefinition {
+            uri_template: "fig://doc/{path}/components".to_owned(),
+            name: "Document Components".to_owned(),
+            description: "Components and component sets in a .fig document".to_owned(),
+            mime_type: "application/json".to_owned(),
+        },
+        McpResourceTemplateDefinition {
+            uri_template: "fig://doc/{path}/fonts".to_owned(),
+            name: "Document Fonts".to_owned(),
+            description: "Font families, styles, and usage counts in a .fig document".to_owned(),
+            mime_type: "application/json".to_owned(),
+        },
+        McpResourceTemplateDefinition {
+            uri_template: "fig://doc/{path}/bindings".to_owned(),
+            name: "Document Variable Bindings".to_owned(),
+            description: "Layer variable bindings across pages in a .fig document".to_owned(),
+            mime_type: "application/json".to_owned(),
+        },
     ]
 }
 
@@ -117,19 +135,17 @@ pub fn read_resource_with_budget<D: DocumentEngine, P: PluginHostApi>(
     })?;
 
     let (raw_path, mime_type, text) = if let Some(prefix) = rest.strip_suffix("/tree") {
-        let doc_path = decode_percent(prefix)?;
-        let resolved = resolve_contained(safe_root, &doc_path)?;
-        let tree = engine.tree(&resolved, 0, None).map_err(map_core_err)?;
-        let serialized = serde_json::to_string_pretty(&tree)
-            .map_err(|err| ResourceReadError::Internal(err.to_string()))?;
-        (doc_path, "application/json", serialized)
+        read_json_resource(safe_root, prefix, |resolved| engine.tree(resolved, 0, None))?
     } else if let Some(prefix) = rest.strip_suffix("/variables") {
-        let doc_path = decode_percent(prefix)?;
-        let resolved = resolve_contained(safe_root, &doc_path)?;
-        let vars = engine.variables(&resolved).map_err(map_core_err)?;
-        let serialized = serde_json::to_string_pretty(&vars)
-            .map_err(|err| ResourceReadError::Internal(err.to_string()))?;
-        (doc_path, "application/json", serialized)
+        read_json_resource(safe_root, prefix, |resolved| engine.variables(resolved))?
+    } else if let Some(prefix) = rest.strip_suffix("/components") {
+        read_json_resource(safe_root, prefix, |resolved| engine.components(resolved))?
+    } else if let Some(prefix) = rest.strip_suffix("/fonts") {
+        read_json_resource(safe_root, prefix, |resolved| engine.fonts(resolved))?
+    } else if let Some(prefix) = rest.strip_suffix("/bindings") {
+        read_json_resource(safe_root, prefix, |resolved| {
+            engine.bindings(resolved, None)
+        })?
     } else if let Some((prefix, format)) = split_tokens_suffix(rest) {
         let doc_path = decode_percent(prefix)?;
         let resolved = resolve_contained(safe_root, &doc_path)?;
@@ -163,6 +179,19 @@ pub fn read_resource_with_budget<D: DocumentEngine, P: PluginHostApi>(
             }
         ]
     }))
+}
+
+fn read_json_resource<T: serde::Serialize>(
+    safe_root: Option<&SafeRoot>,
+    prefix: &str,
+    f: impl FnOnce(&Path) -> Result<T, CoreError>,
+) -> Result<(String, &'static str, String), ResourceReadError> {
+    let doc_path = decode_percent(prefix)?;
+    let resolved = resolve_contained(safe_root, &doc_path)?;
+    let value = f(&resolved).map_err(map_core_err)?;
+    let serialized = serde_json::to_string_pretty(&value)
+        .map_err(|err| ResourceReadError::Internal(err.to_string()))?;
+    Ok((doc_path, "application/json", serialized))
 }
 
 fn split_tokens_suffix(rest: &str) -> Option<(&str, &str)> {
