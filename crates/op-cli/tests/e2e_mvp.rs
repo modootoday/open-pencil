@@ -301,6 +301,68 @@ fn e2e_mcp_server_dispatches_core_and_plugin_tools_with_safe_root() {
     )
     .expect("escape json");
     assert_eq!(escape_call["result"]["isError"], true);
+
+    let prompts_list: Value = serde_json::from_str(
+        &server
+            .handle_line(r#"{"jsonrpc":"2.0","id":6,"method":"prompts/list"}"#)
+            .expect("prompts/list response"),
+    )
+    .expect("prompts/list json");
+    let prompt_names: Vec<&str> = prompts_list["result"]["prompts"]
+        .as_array()
+        .expect("prompts array")
+        .iter()
+        .filter_map(|p| p["name"].as_str())
+        .collect();
+    assert!(prompt_names.contains(&"plugin:lint:audit_layers"));
+    assert!(prompt_names.contains(&"plugin:analyze:design_review"));
+
+    let prompt_get: Value = serde_json::from_str(
+        &server
+            .handle_line(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 7,
+                    "method": "prompts/get",
+                    "params": {
+                        "name": "plugin:lint:audit_layers",
+                        "arguments": { "file": "verify/fixtures/slots.fig" }
+                    }
+                })
+                .to_string(),
+            )
+            .expect("prompts/get response"),
+    )
+    .expect("prompts/get json");
+    assert!(
+        prompt_get["result"]["messages"][0]["content"]["text"]
+            .as_str()
+            .expect("prompt text")
+            .contains("verify/fixtures/slots.fig")
+    );
+
+    let tokens_res: Value = serde_json::from_str(
+        &server
+            .handle_line(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 8,
+                    "method": "resources/read",
+                    "params": {
+                        "uri": "fig://doc/verify/fixtures/variable-override-precedence.fig/tokens/css"
+                    }
+                })
+                .to_string(),
+            )
+            .expect("resources/read response"),
+    )
+    .expect("resources/read json");
+    assert!(
+        tokens_res["result"]["contents"][0]["text"]
+            .as_str()
+            .expect("css text")
+            .contains(":root {")
+    );
 }
 
 #[test]

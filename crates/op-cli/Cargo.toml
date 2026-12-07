@@ -10,6 +10,10 @@ publish = false
 name = "openpencil"
 path = "src/main.rs"
 
+[features]
+default = []
+http = ["op-mcp/http"]
+
 [dependencies]
 op-core.workspace = true
 op-lua.workspace = true

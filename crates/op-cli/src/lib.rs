@@ -168,8 +168,25 @@ pub enum Command {
         #[command(subcommand)]
         action: PluginCommand,
     },
-    /// Start the stdio MCP JSON-RPC server
-    Mcp,
+    /// Start the stdio (or optional --http) MCP JSON-RPC server
+    Mcp {
+        /// Serve Streamable HTTP JSON-RPC on POST /mcp (requires `--features http`)
+        #[cfg(feature = "http")]
+        #[arg(long)]
+        http: bool,
+        /// Loopback socket address for HTTP MCP transport
+        #[cfg(feature = "http")]
+        #[arg(long, default_value = "127.0.0.1:8787")]
+        bind: String,
+        /// Bearer token required on HTTP requests when specified
+        #[cfg(feature = "http")]
+        #[arg(long)]
+        token: Option<String>,
+        /// Comma-separated token scopes (mcp,rpc,files)
+        #[cfg(feature = "http")]
+        #[arg(long, default_value = "mcp,rpc,files")]
+        scopes: String,
+    },
 }
 
 /// Plugin management and execution subcommands.
@@ -358,7 +375,7 @@ pub fn execute_with<D: DocumentEngine, P: PluginHostApi>(
             format::render_output(cli.json, &report, format::format_lint)
         }
         Command::Plugin { action } => execute_plugin(cli, action, plugins),
-        Command::Mcp => Err(CliError::McpStdioRequired),
+        Command::Mcp { .. } => Err(CliError::McpStdioRequired),
     }
 }
 
@@ -408,14 +425,54 @@ fn load_plugins(
 }
 
 /// Run a parsed CLI invocation, starting the stdio MCP server when `Command::Mcp` is selected.
-pub fn run_with<D: DocumentEngine, P: PluginHostApi>(
+pub fn run_with<D: DocumentEngine + 'static, P: PluginHostApi + 'static>(
     cli: &Cli,
     engine: D,
     plugins: P,
 ) -> Result<Option<String>, CliError> {
-    if matches!(cli.command, Command::Mcp) {
+    if let Command::Mcp {
+        #[cfg(feature = "http")]
+        http,
+        #[cfg(feature = "http")]
+        bind,
+        #[cfg(feature = "http")]
+        token,
+        #[cfg(feature = "http")]
+        scopes,
+    } = &cli.command
+    {
         let safe_root = SafeRoot::new(&cli.root)?;
         let server = McpServer::new(engine, plugins).with_safe_root(safe_root);
+
+        #[cfg(feature = "http")]
+        if *http {
+            let bind_addr = bind
+                .parse()
+                .map_err(|err| CliError::Http(format!("invalid --bind `{bind}`: {err}")))?;
+            let mut parsed_scopes = Vec::new();
+            for item in scopes.split(',').filter(|s| !s.trim().is_empty()) {
+                parsed_scopes.push(op_mcp::http::TokenScope::parse(item).map_err(CliError::Http)?);
+            }
+            let tokens = token
+                .as_ref()
+                .filter(|t| !t.is_empty())
+                .map(|tok| {
+                    vec![op_mcp::http::ScopedToken {
+                        token: tok.clone(),
+                        scopes: parsed_scopes,
+                    }]
+                })
+                .unwrap_or_default();
+            let cfg = op_mcp::http::HttpServerConfig {
+                bind_addr,
+                allow_non_loopback: false,
+                tokens,
+            };
+            op_mcp::http::serve_http_blocking(Arc::new(server), cfg)
+                .map_err(|err| CliError::Http(err.to_string()))?;
+            return Ok(None);
+        }
+
         run_mcp_stdio(&server)?;
         return Ok(None);
     }
@@ -780,7 +837,26 @@ mod tests {
         ));
         assert!(matches!(
             parse(&["openpencil", "mcp"]).command,
-            Command::Mcp
+            Command::Mcp { .. }
+        ));
+        #[cfg(feature = "http")]
+        assert!(matches!(
+            parse(&[
+                "openpencil",
+                "mcp",
+                "--http",
+                "--bind",
+                "127.0.0.1:8787",
+                "--token",
+                "tok"
+            ])
+            .command,
+            Command::Mcp {
+                http: true,
+                ref bind,
+                token: Some(ref tok),
+                ..
+            } if bind == "127.0.0.1:8787" && tok == "tok"
         ));
     }
 
