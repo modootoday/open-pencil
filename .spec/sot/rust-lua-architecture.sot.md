@@ -23,7 +23,8 @@ Version 0.1.0. Target architecture on `modootoday/main` replacing the 67-workspa
    - `.fig` / `.jam` / `.deck` archive & Kiwi decoding (`open-pencil-fig = "0.3.0"`) plus schema-driven lossless incremental record patching (`writable: true`).
    - Variable collections, modes, aliases, formulas, and layer bindings (`open-pencil-scene-graph = "0.2.0"`).
    - Canonical scene IR queries, path selectors, deterministic structural diffing, and `SafeRoot` symlink-safe containment.
-   - Native stdio JSON-RPC 2.0 (and optional loopback HTTP/Unix socket) MCP transport and `clap` CLI binary.
+   - Pure-Rust optional `resvg` SVG-to-PNG preview rasterizer (`--features render`), zero Skia C++ or CanvasKit WASM.
+   - Native stdio JSON-RPC 2.0 (and optional loopback Streamable HTTP `--features http` via `tiny_http_dh`) MCP 2025 transport and `clap` CLI binary.
 2. **Lua 5.4 Plugins own extensible rules, analysis, and code/token generation**:
    - Design lint rules (replacing upstream's 17 hardcoded TypeScript rules).
    - Design analyzers (`colors`, `typography`, `spacing`, `clusters`, `overlaps`).

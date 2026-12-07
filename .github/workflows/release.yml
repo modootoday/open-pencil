@@ -16,7 +16,7 @@ concurrency:
 jobs:
   build:
     name: Build (${{ matrix.target }})
-    runs-on: ${{ matrix.os }}
+    runs-on: ${{ matrix.target == 'x86_64-unknown-linux-gnu' && (vars.CI_RUNNER_LABEL || 'ubuntu-24.04') || matrix.os }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
@@ -44,46 +44,105 @@ jobs:
         with:
           shared-key: release-${{ matrix.target }}
 
-      - name: Build release binary
+      - name: Build release binary (--all-features)
         shell: bash
-        run: cargo build --release --locked --bin openpencil
+        run: cargo build --release --locked --all-features --bin openpencil
 
-      - name: Package Unix archive
+      - name: Package Unix archive and checksum
         if: runner.os != 'Windows'
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist
           tar -C target/release -czf "dist/${{ matrix.archive }}" openpencil
+          (cd dist && sha256sum "${{ matrix.archive }}" > "${{ matrix.archive }}.sha256")
 
-      - name: Package Windows archive
+      - name: Package Windows archive and checksum
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Compress-Archive -Path target/release/openpencil.exe -DestinationPath "dist/${{ matrix.archive }}" -Force
+          $hash = (Get-FileHash "dist/${{ matrix.archive }}" -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  ${{ matrix.archive }}" | Set-Content -NoNewline "dist/${{ matrix.archive }}.sha256"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: ${{ matrix.archive }}
-          path: dist/${{ matrix.archive }}
+          name: dist-${{ matrix.target }}
+          path: |
+            dist/${{ matrix.archive }}
+            dist/${{ matrix.archive }}.sha256
+          if-no-files-found: error
+
+  sbom:
+    name: Generate CycloneDX SBOM
+    runs-on: ${{ vars.CI_RUNNER_LABEL || 'ubuntu-24.04' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-cyclonedx
+
+      - name: Generate CycloneDX 1.5 SBOM
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cargo cyclonedx --manifest-path crates/op-cli/Cargo.toml --all-features --format json --spec-version 1.5 --override-filename openpencil-sbom
+          cp crates/op-cli/openpencil-sbom.cdx.json dist/openpencil-sbom.cdx.json
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sbom
+          path: dist/openpencil-sbom.cdx.json
           if-no-files-found: error
 
   release:
-    name: Publish GitHub Release
-    needs: build
+    name: Publish GitHub Release & Package Manifests
+    needs: [build, sbom]
     if: startsWith(github.ref, 'refs/tags/modoo-v')
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    runs-on: ${{ vars.CI_RUNNER_LABEL || 'ubuntu-24.04' }}
+    timeout-minutes: 15
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: dist
           merge-multiple: true
 
-      - name: Generate checksums and publish release
+      - name: Generate SHA256SUMS and package manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum openpencil-*.tar.gz openpencil-*.zip > SHA256SUMS.txt
+          cd ..
+          python3 verify/scripts/generate-package-manifests.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --tag "$GITHUB_REF_NAME" \
+            --checksums dist/SHA256SUMS.txt \
+            --out-dir dist
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/openpencil-*.tar.gz
+            dist/openpencil-*.zip
+            dist/openpencil-sbom.cdx.json
+
+      - name: Publish GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -91,5 +150,53 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          sha256sum openpencil-* > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" openpencil-* SHA256SUMS.txt --title "$GITHUB_REF_NAME" --generate-notes
+          gh release create "$GITHUB_REF_NAME" \
+            openpencil-*.tar.gz \
+            openpencil-*.zip \
+            openpencil-*.sha256 \
+            SHA256SUMS.txt \
+            openpencil-sbom.cdx.json \
+            openpencil.rb \
+            openpencil.json \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes
+
+      - name: Update modootoday/homebrew-tap (when HOMEBREW_TAP_TOKEN configured)
+        if: env.HOMEBREW_TAP_TOKEN != ''
+        shell: bash
+        env:
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          git clone "https://x-access-token:${HOMEBREW_TAP_TOKEN}@github.com/modootoday/homebrew-tap.git" "$tmp/tap"
+          cp dist/openpencil.rb "$tmp/tap/Formula/openpencil.rb"
+          cd "$tmp/tap"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add Formula/openpencil.rb
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(formula): update openpencil to $GITHUB_REF_NAME"
+            git push origin HEAD:main
+          fi
+
+      - name: Update modootoday/scoop-bucket (when SCOOP_BUCKET_TOKEN configured)
+        if: env.SCOOP_BUCKET_TOKEN != ''
+        shell: bash
+        env:
+          SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+          git clone "https://x-access-token:${SCOOP_BUCKET_TOKEN}@github.com/modootoday/scoop-bucket.git" "$tmp/bucket"
+          cp dist/openpencil.json "$tmp/bucket/bucket/openpencil.json"
+          cd "$tmp/bucket"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add bucket/openpencil.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(bucket): update openpencil to $GITHUB_REF_NAME"
+            git push origin HEAD:main
+          fi

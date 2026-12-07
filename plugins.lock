@@ -9,7 +9,7 @@
     {
       "name": "export",
       "path": "plugins/export/plugin.lua",
-      "sha256": "89e3db7bf59ce4735777c8bbc0433e7289da85d0080ebdf4a8dd2485bee8c331"
+      "sha256": "39b6348cf96c63fbf94759e389c02160f688c77982b57337d1781b83abe29004"
     },
     {
       "name": "hello",

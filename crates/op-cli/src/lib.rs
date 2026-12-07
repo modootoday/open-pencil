@@ -162,6 +162,21 @@ pub enum Command {
         #[arg(long)]
         output: Option<PathBuf>,
     },
+    /// Render a .fig page wireframe to PNG (requires `--features render`)
+    #[cfg(feature = "render")]
+    Preview {
+        /// Path to the .fig document
+        file: PathBuf,
+        /// Zero-based page index
+        #[arg(long, default_value_t = 0)]
+        page: usize,
+        /// Output PNG path inside workspace root
+        #[arg(long)]
+        output: PathBuf,
+        /// Rasterization scale factor (0.1..=8.0)
+        #[arg(long, default_value_t = 1.0)]
+        scale: f32,
+    },
     /// Manage and invoke Lua 5.4 plugins
     Plugin {
         /// Plugin subcommand
@@ -373,6 +388,66 @@ pub fn execute_with<D: DocumentEngine, P: PluginHostApi>(
                 }
             }
             format::render_output(cli.json, &report, format::format_lint)
+        }
+        #[cfg(feature = "render")]
+        Command::Preview {
+            file,
+            page,
+            output,
+            scale,
+        } => {
+            let safe_root = SafeRoot::new(&cli.root)?;
+            let input_path = safe_root.resolve(file)?;
+            let output_path = safe_root.resolve(output)?;
+            let rel_for_lua = input_path
+                .strip_prefix(safe_root.root())
+                .unwrap_or(&input_path)
+                .to_string_lossy()
+                .replace('\\', "/");
+
+            let svg = if plugins
+                .list_plugins()
+                .iter()
+                .any(|p| p.name == "export" && p.hooks.exporters.iter().any(|e| e == "svg"))
+            {
+                let out = plugins.run_command(
+                    "export",
+                    "outline",
+                    serde_json::json!({
+                        "file": rel_for_lua,
+                        "page": *page,
+                        "format": "svg",
+                    }),
+                )?;
+                out.get("output")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| {
+                        engine
+                            .tree(&input_path, *page, None)
+                            .map(|t| op_core::render::build_page_wireframe_svg(&t))
+                            .unwrap_or_default()
+                    })
+            } else {
+                let tree = engine.tree(&input_path, *page, None)?;
+                op_core::render::build_page_wireframe_svg(&tree)
+            };
+
+            let png = op_core::render::render_svg_to_png(&svg, *scale)?;
+            if let Some(parent) = output_path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
+            std::fs::write(&output_path, &png)?;
+            let report = format::PreviewReport {
+                input_path: input_path.display().to_string(),
+                output_path: output_path.display().to_string(),
+                page_index: *page,
+                bytes: png.len(),
+                mime_type: "image/png".to_owned(),
+            };
+            format::render_output(cli.json, &report, format::format_preview)
         }
         Command::Plugin { action } => execute_plugin(cli, action, plugins),
         Command::Mcp { .. } => Err(CliError::McpStdioRequired),

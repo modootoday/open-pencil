@@ -2,6 +2,8 @@ pub mod contract;
 pub mod fig_engine;
 pub mod mock;
 pub mod patch;
+#[cfg(feature = "render")]
+pub mod render;
 pub mod safe_root;
 
 pub use contract::{

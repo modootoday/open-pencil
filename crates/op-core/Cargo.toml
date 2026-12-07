@@ -6,11 +6,16 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+default = []
+render = ["dep:resvg"]
+
 [dependencies]
 miniz_oxide.workspace = true
 open-pencil-fig.workspace = true
 open-pencil-scene-graph.workspace = true
 rawzip.workspace = true
+resvg = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

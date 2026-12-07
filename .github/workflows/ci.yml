@@ -44,72 +44,98 @@ jobs:
 
       - name: Validate specfold governance documents
         shell: bash
-        run: |
-          set -euo pipefail
-          if [ -f spec.toml ]; then
-            specfold check
-          else
-            echo "No spec.toml present yet; skipping specfold check"
-          fi
+        run: specfold check
 
       - name: Run repository governance checks
         shell: bash
-        run: |
-          set -euo pipefail
-          if [ -f verify/scripts/governance-check.py ]; then
-            python3 verify/scripts/governance-check.py ci
-          else
-            echo "No verify/scripts/governance-check.py present yet; skipping"
-          fi
+        run: python3 verify/scripts/governance-check.py ci
+
+      - name: Run package manifest generator self-test
+        shell: bash
+        run: python3 verify/scripts/generate-package-manifests.py --self-test
 
   rust:
-    name: Rust workspace
-    runs-on: ${{ vars.CI_RUNNER_LABEL || 'ubuntu-24.04' }}
-    timeout-minutes: 15
+    name: Rust (${{ matrix.label }})
+    runs-on: ${{ matrix.label == 'linux' && (vars.CI_RUNNER_LABEL || 'ubuntu-24.04') || matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: linux
+            os: ubuntu-24.04
+          - label: windows
+            os: windows-2025
+          - label: macos
+            os: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Check Cargo workspace presence
-        id: check-cargo
-        shell: bash
-        run: |
-          if [ -f Cargo.toml ]; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "present=false" >> "$GITHUB_OUTPUT"
-            echo "No Cargo.toml yet (spec-first stage); skipping Rust build/test."
-          fi
-
       - name: Show active Rust toolchain
-        if: steps.check-cargo.outputs.present == 'true'
         shell: bash
         run: rustup show
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: steps.check-cargo.outputs.present == 'true'
         with:
-          shared-key: rust-workspace
+          shared-key: rust-${{ matrix.label }}
 
       - name: Check formatting
-        if: steps.check-cargo.outputs.present == 'true'
+        if: runner.os == 'Linux'
         shell: bash
         run: cargo fmt --all -- --check
 
-      - name: Run Clippy
-        if: steps.check-cargo.outputs.present == 'true'
+      - name: Run Clippy (--all-features)
         shell: bash
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
-      - name: Run workspace tests
-        if: steps.check-cargo.outputs.present == 'true'
+      - name: Run workspace tests (--no-default-features)
         shell: bash
-        run: cargo test --workspace
+        run: cargo test --workspace --no-default-features --locked
+
+      - name: Run workspace tests (--all-features)
+        shell: bash
+        run: cargo test --workspace --all-features --locked
+
+  supply-chain:
+    name: Supply chain
+    runs-on: ${{ vars.CI_RUNNER_LABEL || 'ubuntu-24.04' }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check
+
+      - uses: taiki-e/install-action@ba5e746c23a7afe3397118297613968c6e2d46e6 # v2.90.16
+        with:
+          tool: cargo-shear,cargo-cyclonedx,osv-scanner
+
+      - name: Check unused workspace dependencies
+        shell: bash
+        run: cargo shear
+
+      - name: Scan Cargo.lock with OSV Scanner
+        shell: bash
+        run: |
+          set -euo pipefail
+          if osv-scanner scan source --help >/dev/null 2>&1; then
+            osv-scanner scan source -L Cargo.lock
+          else
+            osv-scanner -L Cargo.lock
+          fi
+
+      - name: Generate CycloneDX 1.5 SBOM
+        shell: bash
+        run: cargo cyclonedx --manifest-path crates/op-cli/Cargo.toml --all-features --format json --spec-version 1.5 --override-filename openpencil-sbom
 
   gate:
     name: CI gate
-    needs: [specfold, rust]
+    needs: [specfold, rust, supply-chain]
     if: always()
     runs-on: ${{ vars.CI_RUNNER_LABEL || 'ubuntu-24.04' }}
     timeout-minutes: 5
@@ -119,10 +145,11 @@ jobs:
         env:
           SPECFOLD_RESULT: ${{ needs.specfold.result }}
           RUST_RESULT: ${{ needs.rust.result }}
+          SUPPLY_RESULT: ${{ needs.supply-chain.result }}
         run: |
           set -euo pipefail
-          if [ "$SPECFOLD_RESULT" != "success" ] || [ "$RUST_RESULT" != "success" ]; then
-            echo "Gate failed: specfold=$SPECFOLD_RESULT, rust=$RUST_RESULT"
+          if [ "$SPECFOLD_RESULT" != "success" ] || [ "$RUST_RESULT" != "success" ] || [ "$SUPPLY_RESULT" != "success" ]; then
+            echo "Gate failed: specfold=$SPECFOLD_RESULT, rust=$RUST_RESULT, supply_chain=$SUPPLY_RESULT"
             exit 1
           fi
           echo "All required checks succeeded."

@@ -467,3 +467,74 @@ fn e2e_cli_patches_fig_and_runs_lint_fix() {
 
     let _ = std::fs::remove_dir_all(&temp_dir);
 }
+
+#[cfg(feature = "render")]
+#[test]
+fn e2e_cli_renders_png_preview_from_lua_svg_and_mcp() {
+    let root = repo_root();
+    let temp_dir = root.join("target/tmp-e2e-preview");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).expect("create temp preview dir");
+
+    let preview_raw = run_cli(&[
+        "--json",
+        "preview",
+        "verify/fixtures/circle-text.fig",
+        "--page",
+        "0",
+        "--output",
+        "target/tmp-e2e-preview/circle.png",
+        "--scale",
+        "1.0",
+    ]);
+    let preview: Value = serde_json::from_str(&preview_raw).expect("preview json");
+    assert_eq!(preview["mime_type"], "image/png");
+    let png_bytes = std::fs::read(temp_dir.join("circle.png")).expect("read png");
+    assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+
+    let safe_root = SafeRoot::new(&root).expect("safe root");
+    let engine = FigDocumentEngine::new(safe_root.clone());
+    let engine_arc: Arc<dyn DocumentEngine> = Arc::new(engine.clone());
+    let plugins = LuaPluginHost::discover(
+        &root.join("plugins"),
+        engine_arc,
+        safe_root.clone(),
+        SandboxLimits::default(),
+    )
+    .expect("discover plugins");
+    let server = McpServer::new(engine, plugins).with_safe_root(safe_root);
+
+    let mcp_preview: Value = serde_json::from_str(
+        &server
+            .handle_line(
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": 90,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "fig_preview",
+                        "arguments": {
+                            "path": "verify/fixtures/circle-text.fig",
+                            "page_index": 0,
+                            "scale": 1.0
+                        }
+                    }
+                })
+                .to_string(),
+            )
+            .expect("fig_preview response"),
+    )
+    .expect("fig_preview json");
+    assert_eq!(mcp_preview["result"]["isError"], false);
+    assert_eq!(mcp_preview["result"]["content"][0]["type"], "image");
+    assert_eq!(mcp_preview["result"]["content"][0]["mimeType"], "image/png");
+    let data = mcp_preview["result"]["content"][0]["data"]
+        .as_str()
+        .unwrap();
+    assert!(
+        data.starts_with("iVBORw0KGgo"),
+        "expected base64 PNG header iVBORw0KGgo"
+    );
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

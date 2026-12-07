@@ -258,6 +258,35 @@ pub fn core_tool_definitions() -> Vec<McpToolDefinition> {
             }),
             annotations: ToolAnnotations::mutating(),
         },
+        #[cfg(feature = "render")]
+        McpToolDefinition {
+            name: "fig_preview".to_owned(),
+            description:
+                "Render a page wireframe SVG to PNG and return MCP image content (requires render feature)"
+                    .to_owned(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Path to the .fig, .jam, or .deck file",
+                    },
+                    "page_index": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "default": 0,
+                        "description": "Zero-based page index (defaults to 0)",
+                    },
+                    "scale": {
+                        "type": "number",
+                        "default": 1.0,
+                        "description": "Rasterization scale factor between 0.1 and 8.0",
+                    },
+                },
+                "required": ["path"],
+            }),
+            annotations: ToolAnnotations::read_only(),
+        },
     ]
 }
 
@@ -346,6 +375,8 @@ pub fn dispatch_tool_call<D: DocumentEngine, P: PluginHostApi>(
             core_result_to_mcp(Some(name), result)
         }
         "fig_patch" => dispatch_fig_patch(engine, safe_root, &args, name),
+        #[cfg(feature = "render")]
+        "fig_preview" => dispatch_fig_preview(engine, plugins, safe_root, &args),
         other => Err(ToolDispatchError::UnknownTool(format!(
             "unknown tool: {other}"
         ))),
@@ -696,4 +727,94 @@ fn usize_or_default(
     default: usize,
 ) -> Result<usize, ToolDispatchError> {
     optional_usize(args, key).map(|opt| opt.unwrap_or(default))
+}
+
+#[cfg(feature = "render")]
+fn dispatch_fig_preview<D: DocumentEngine, P: PluginHostApi>(
+    engine: &D,
+    plugins: &P,
+    safe_root: Option<&SafeRoot>,
+    args: &Map<String, Value>,
+) -> Result<Value, ToolDispatchError> {
+    use base64::Engine as _;
+
+    let path = required_non_empty_str(args, "path")?;
+    let page_index = usize_or_default(args, "page_index", 0)?;
+    #[allow(clippy::cast_possible_truncation)]
+    let scale = match args.get("scale") {
+        None | Some(Value::Null) => 1.0_f32,
+        Some(Value::Number(num)) => num.as_f64().map(|v| v as f32).ok_or_else(|| {
+            ToolDispatchError::InvalidParams("argument `scale` must be a number".to_owned())
+        })?,
+        Some(_) => {
+            return Err(ToolDispatchError::InvalidParams(
+                "argument `scale` must be a number".to_owned(),
+            ));
+        }
+    };
+
+    let resolved = match resolve_path(safe_root, &path) {
+        Ok(p) => p,
+        Err(err) => return Ok(tool_result_err(err.to_string())),
+    };
+
+    let svg = match try_plugin_svg(plugins, safe_root, &resolved, &path, page_index) {
+        Some(svg_text) => svg_text,
+        None => {
+            let tree = match engine.tree(&resolved, page_index, None) {
+                Ok(t) => t,
+                Err(err) => return Ok(tool_result_err(err.to_string())),
+            };
+            op_core::render::build_page_wireframe_svg(&tree)
+        }
+    };
+
+    let png = match op_core::render::render_svg_to_png(&svg, scale) {
+        Ok(bytes) => bytes,
+        Err(err) => return Ok(tool_result_err(err.to_string())),
+    };
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
+    if encoded.len() > MAX_RESULT_BYTES {
+        return Ok(tool_result_err(format!(
+            "rendered PNG exceeds {}KB MCP response limit ({}KB); reduce scale",
+            MAX_RESULT_BYTES / 1024,
+            encoded.len() / 1024
+        )));
+    }
+    Ok(crate::protocol::tool_result_image(encoded, "image/png"))
+}
+
+#[cfg(feature = "render")]
+fn try_plugin_svg<P: PluginHostApi>(
+    plugins: &P,
+    safe_root: Option<&SafeRoot>,
+    resolved: &Path,
+    raw_path: &str,
+    page_index: usize,
+) -> Option<String> {
+    let has_export = plugins
+        .list_plugins()
+        .iter()
+        .any(|p| p.name == "export" && p.hooks.exporters.iter().any(|e| e == "svg"));
+    if !has_export {
+        return None;
+    }
+    let file_for_lua = safe_root
+        .and_then(|root| resolved.strip_prefix(root.root()).ok())
+        .map_or_else(
+            || raw_path.to_owned(),
+            |rel| rel.to_string_lossy().replace('\\', "/"),
+        );
+    let out = plugins
+        .run_command(
+            "export",
+            "outline",
+            json!({
+                "file": file_for_lua,
+                "page": page_index,
+                "format": "svg",
+            }),
+        )
+        .ok()?;
+    out.get("output").and_then(Value::as_str).map(str::to_owned)
 }

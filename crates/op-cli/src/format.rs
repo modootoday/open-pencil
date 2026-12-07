@@ -218,6 +218,24 @@ pub(crate) fn format_patch(report: &PatchReport) -> String {
     out
 }
 
+#[cfg(feature = "render")]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct PreviewReport {
+    pub(crate) input_path: String,
+    pub(crate) output_path: String,
+    pub(crate) page_index: usize,
+    pub(crate) bytes: usize,
+    pub(crate) mime_type: String,
+}
+
+#[cfg(feature = "render")]
+pub(crate) fn format_preview(report: &PreviewReport) -> String {
+    format!(
+        "Preview written: {} -> {} (page {}, {} bytes, {})",
+        report.input_path, report.output_path, report.page_index, report.bytes, report.mime_type
+    )
+}
+
 pub(crate) fn format_lock_verify(report: &LockVerifyReport) -> String {
     format!(
         "Verified {} plugin(s) against {}",
