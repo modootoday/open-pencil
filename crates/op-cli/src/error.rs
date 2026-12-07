@@ -16,4 +16,6 @@ pub enum CliError {
     McpStdioRequired,
     #[error("HTTP configuration error: {0}")]
     Http(String),
+    #[error("invalid argument: {0}")]
+    InvalidArgument(String),
 }
