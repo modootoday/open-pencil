@@ -1,8 +1,8 @@
 # Verification Fixtures
 
-Design test fixtures extracted from the upstream `master` mirror (`tests/fixtures/*.fig` and `tests/fixtures/*.pen`) for parser, inspector, interchange, and Lua plugin verification.
+Design test fixtures for `.fig` parser, semantic inspector, lossless patcher, `.sketch` ZIP+JSON inspector, interchange plugin, and Lua sandbox verification.
 
-All fixtures in this directory are stored directly in Git without Git LFS pointers (`.fig` files as binary blobs and `.pen` files as UTF-8 JSON).
+All fixtures in this directory are stored directly in Git without Git LFS pointers (`.fig` and `.sketch` files as binary archives/blobs, `.pen` files as UTF-8 JSON).
 
 ## Upstream Fixture Manifest
 
@@ -14,21 +14,28 @@ All fixtures in this directory are stored directly in Git without Git LFS pointe
 | `pencil_button.pen` | `tests/fixtures/pencil_button.pen` | 2433 | `db22a3589cd4a8dc1e1779c13c33d522ec8f2ab63aba80442a7302b1d7a7a6be` |
 | `pen-variables.pen` | `tests/fixtures/pen-variables.pen` | 1769 | `117ac74b33b05ded0f0b3465fbff71d98292ac1a96b61a30c07182402f2cf21f` |
 
+## Synthetic Interchange Fixtures
+
+| Fixture | Format | Purpose |
+| --- | --- | --- |
+| `minimal.sketch` | `.sketch` (ZIP + JSON) | Synthetic minimal Sketch archive (`meta.json`, `document.json`, `pages/*.json`) covering symbol masters, shared text styles, named colors, and decompression-bomb safety checks |
+
 ## Fixture Coverage
 
 - `.fig` fixtures (`slots.fig`, `variable-override-precedence.fig`, `circle-text.fig`): cover component/slot hierarchies, variable override and mode resolution, typography, paints, and lossless incremental patching.
-- `.pen` fixtures (`pencil_button.pen`, `pen-variables.pen`): mirrored from `master:tests/fixtures/` for Wave 5/6 interchange inspection (`.pen` JSON theme variables, frames, and nodes).
+- `.pen` fixtures (`pencil_button.pen`, `pen-variables.pen`): mirrored from `master:tests/fixtures/` for interchange inspection (`.pen` JSON theme variables, frames, and nodes).
+- `.sketch` fixture (`minimal.sketch`): offline integration fixture for pure-Rust `SketchDocumentSummary` inspection via `openpencil sketch`, `openpencil.sketch_inspect`, and MCP `sketch_inspect`.
 
 ## Integrity Verification
 
 Verify fixture integrity before running offline test suites:
 
 ```bash
-sha256sum verify/fixtures/*.fig verify/fixtures/*.pen
+sha256sum verify/fixtures/*.fig verify/fixtures/*.pen verify/fixtures/*.sketch
 ```
 
 On Windows PowerShell:
 
 ```powershell
-Get-FileHash verify/fixtures/*.fig, verify/fixtures/*.pen -Algorithm SHA256
+Get-FileHash verify/fixtures/*.fig, verify/fixtures/*.pen, verify/fixtures/*.sketch -Algorithm SHA256
 ```

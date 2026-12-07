@@ -2,6 +2,56 @@ local function is_blank(text)
   return type(text) ~= "string" or string.match(text, "^%s*$") ~= nil
 end
 
+local function is_finite(num)
+  return type(num) == "number" and num == num and num ~= math.huge and num ~= -math.huge
+end
+
+local function parse_non_negative_int(value, field_name)
+  local num = tonumber(value)
+  if num == nil or num < 0 or math.floor(num) ~= num then
+    error(string.format("%s must be a non-negative integer", field_name))
+  end
+  return num
+end
+
+local function clamp01(value)
+  local num = tonumber(value) or 0
+  if not is_finite(num) or num < 0 then return 0 end
+  if num > 1 then return 1 end
+  return num
+end
+
+local function to_byte(channel)
+  return math.floor(clamp01(channel) * 255 + 0.5)
+end
+
+local function color_to_hex6(color)
+  return string.format("#%02x%02x%02x", to_byte(color.r), to_byte(color.g), to_byte(color.b))
+end
+
+local function strip_xml_ctrl(text)
+  return string.gsub(tostring(text or ""), "[%z\1-\8\11\12\14-\31]", "")
+end
+
+local function escape_xml_attr(text)
+  local s = strip_xml_ctrl(text)
+  s = string.gsub(s, "&", "&amp;")
+  s = string.gsub(s, '"', "&quot;")
+  s = string.gsub(s, "'", "&apos;")
+  s = string.gsub(s, "<", "&lt;")
+  s = string.gsub(s, ">", "&gt;")
+  return s
+end
+
+local function fmt_num(num)
+  local n = tonumber(num) or 0
+  if not is_finite(n) then return "0" end
+  if math.floor(n) == n and math.abs(n) < 1e12 then return string.format("%d", n) end
+  local s = string.gsub(string.format("%.2f", n), "0+$", "")
+  s = string.gsub(s, "%.$", "")
+  return s
+end
+
 local function decode_xml_entities(text)
   if type(text) ~= "string" then
     return ""
@@ -287,15 +337,201 @@ local function run_inspect(input)
   }
 end
 
+local function unwrap_details(res)
+  if type(res) ~= "table" then return {} end
+  if type(res.nodes) == "table" then return res.nodes end
+  return res
+end
+
+local function first_visible_solid(paints)
+  if type(paints) ~= "table" then return nil end
+  for _, p in ipairs(paints) do
+    if type(p) == "table" and p.visible ~= false and type(p.color) == "table" then
+      local alpha = clamp01(p.opacity ~= nil and p.opacity or 1) * clamp01(p.color.a ~= nil and p.color.a or 1)
+      if alpha > 0 then return p.color end
+    end
+  end
+  return nil
+end
+
+local function build_mx_style(kind, detail)
+  local parts = {}
+  if kind == "ELLIPSE" then
+    table.insert(parts, "ellipse")
+    table.insert(parts, "whiteSpace=wrap")
+    table.insert(parts, "html=1")
+  elseif kind == "TEXT" then
+    table.insert(parts, "text")
+    table.insert(parts, "html=1")
+    table.insert(parts, "align=left")
+    table.insert(parts, "verticalAlign=top")
+    table.insert(parts, "whiteSpace=wrap")
+  elseif kind == "SECTION" then
+    table.insert(parts, "swimlane")
+    table.insert(parts, "html=1")
+    table.insert(parts, "startSize=30")
+  elseif kind == "GROUP" then
+    table.insert(parts, "group")
+  elseif kind == "FRAME" or kind == "COMPONENT" or kind == "SYMBOL" or kind == "STATE_GROUP" or kind == "INSTANCE" then
+    table.insert(parts, "rounded=1")
+    table.insert(parts, "whiteSpace=wrap")
+    table.insert(parts, "html=1")
+    table.insert(parts, "container=1")
+  else
+    local rounded = (detail and is_finite(detail.corner_radius) and detail.corner_radius > 0) and "1" or "0"
+    table.insert(parts, "rounded=" .. rounded)
+    table.insert(parts, "whiteSpace=wrap")
+    table.insert(parts, "html=1")
+  end
+
+  if detail ~= nil then
+    local fill_col = first_visible_solid(detail.fills)
+    local stroke_col = first_visible_solid(detail.strokes)
+    if kind == "TEXT" then
+      table.insert(parts, "fillColor=none")
+      table.insert(parts, "strokeColor=none")
+      if fill_col ~= nil then
+        table.insert(parts, "fontColor=" .. color_to_hex6(fill_col))
+      end
+      if type(detail.text) == "table" and is_finite(detail.text.font_size) then
+        table.insert(parts, "fontSize=" .. fmt_num(detail.text.font_size))
+      end
+    elseif kind ~= "GROUP" then
+      table.insert(parts, "fillColor=" .. (fill_col ~= nil and color_to_hex6(fill_col) or "none"))
+      table.insert(parts, "strokeColor=" .. (stroke_col ~= nil and color_to_hex6(stroke_col) or "none"))
+    end
+    if detail.opacity ~= nil and detail.opacity < 1 then
+      table.insert(parts, string.format("opacity=%d", math.floor(clamp01(detail.opacity) * 100 + 0.5)))
+    end
+  end
+
+  return table.concat(parts, ";") .. ";"
+end
+
+local function run_export(input)
+  local params = input or {}
+  local file = params.file
+  if type(file) ~= "string" or is_blank(file) then
+    error("missing required parameter: file")
+  end
+  local page = params.page ~= nil and parse_non_negative_int(params.page, "page") or 0
+
+  openpencil.info(file)
+  local tree = openpencil.tree(file, page, nil)
+  local details = unwrap_details(openpencil.page_details(file, page, nil))
+  local detail_by_id = {}
+  for _, d in ipairs(details) do
+    if type(d) == "table" and type(d.id) == "string" then
+      detail_by_id[d.id] = d
+    end
+  end
+
+  local page_index = tree.page_index or page
+  local page_name = (type(tree.page_name) == "string" and tree.page_name ~= "")
+    and tree.page_name
+    or ("Page-" .. tostring(page_index + 1))
+  local nodes = tree.nodes or {}
+
+  local lines = {
+    '<mxfile host="openpencil" agent="openpencil-lua/drawio" version="0.2.0">',
+    string.format('  <diagram id="page-%d" name="%s">', page_index, escape_xml_attr(page_name)),
+    '    <mxGraphModel dx="1422" dy="794" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="850" pageHeight="1100">',
+    '      <root>',
+    '        <mxCell id="0" />',
+    '        <mxCell id="1" parent="0" />',
+  }
+
+  local stack = {}
+  local vertex_count = 0
+  local used_ids = { ["0"] = true, ["1"] = true }
+
+  for idx, node in ipairs(nodes) do
+    local depth = node.depth or 0
+    local kind = string.upper(tostring(node.kind or "LAYER"))
+    local raw_id = tostring(node.id or ("node-" .. tostring(idx)))
+    while #stack > 0 and stack[#stack].depth >= depth do
+      table.remove(stack)
+    end
+
+    if kind == "CANVAS" or depth == 0 then
+      table.insert(stack, { depth = depth, mx_id = "1" })
+    else
+      local mx_id = raw_id
+      if used_ids[mx_id] then
+        mx_id = string.format("%s-%d", raw_id, idx)
+      end
+      used_ids[mx_id] = true
+
+      local parent_mx_id = #stack > 0 and stack[#stack].mx_id or "1"
+      local detail = detail_by_id[raw_id]
+      local label = (kind == "TEXT" and detail and type(detail.text) == "table" and type(detail.text.characters) == "string" and detail.text.characters ~= "")
+        and detail.text.characters
+        or (node.name or "")
+      local style_str = build_mx_style(kind, detail)
+      local visible_attr = (detail and detail.visible == false) and ' visible="0"' or ""
+
+      local gx, gy, gw, gh = 0, (idx - 1) * 40, 120, 40
+      if detail and type(detail.bounds) == "table" then
+        gx = tonumber(detail.bounds.x) or 0
+        gy = tonumber(detail.bounds.y) or 0
+        gw = math.max(1, tonumber(detail.bounds.width) or 1)
+        gh = math.max(1, tonumber(detail.bounds.height) or 1)
+      end
+
+      table.insert(lines, string.format(
+        '        <mxCell id="%s" value="%s" style="%s" vertex="1" parent="%s"%s>',
+        escape_xml_attr(mx_id),
+        escape_xml_attr(label),
+        escape_xml_attr(style_str),
+        escape_xml_attr(parent_mx_id),
+        visible_attr
+      ))
+      table.insert(lines, string.format(
+        '          <mxGeometry x="%s" y="%s" width="%s" height="%s" as="geometry" />',
+        fmt_num(gx),
+        fmt_num(gy),
+        fmt_num(gw),
+        fmt_num(gh)
+      ))
+      table.insert(lines, '        </mxCell>')
+
+      vertex_count = vertex_count + 1
+      table.insert(stack, { depth = depth, mx_id = mx_id })
+    end
+  end
+
+  table.insert(lines, '      </root>')
+  table.insert(lines, '    </mxGraphModel>')
+  table.insert(lines, '  </diagram>')
+  table.insert(lines, '</mxfile>')
+
+  return {
+    file = file,
+    page_index = page_index,
+    page_name = page_name,
+    format = "drawio",
+    node_count = #nodes,
+    vertex_count = vertex_count,
+    output = table.concat(lines, "\n"),
+  }
+end
+
 return {
   name = "drawio",
-  version = "0.1.0",
-  description = "Inspect .drawio/.dio XML documents for diagrams, mxCell vertices, geometry, and edges",
+  version = "0.2.0",
+  description = "Inspect .drawio/.dio XML documents and export .fig pages to draw.io XML",
   capabilities = { "doc:read" },
+  hooks = {
+    exporters = { "drawio" },
+  },
   commands = {
     inspect = {
       description = "Parse and summarize a .drawio/.dio XML file or inline content",
       run = run_inspect,
+    },
+    export = {
+      description = "Export a .fig page hierarchy and layer geometry into .drawio XML",
+      run = run_export,
     },
   },
   tools = {
@@ -315,6 +551,26 @@ return {
         },
       },
       run = run_inspect,
+    },
+    export = {
+      description = "Export a .fig document page to .drawio (<mxfile>) XML",
+      input_schema = {
+        type = "object",
+        required = { "file" },
+        properties = {
+          file = {
+            type = "string",
+            description = "Path to the .fig document within workspace root",
+          },
+          page = {
+            type = "integer",
+            minimum = 0,
+            default = 0,
+            description = "0-based page index (default 0)",
+          },
+        },
+      },
+      run = run_export,
     },
   },
 }

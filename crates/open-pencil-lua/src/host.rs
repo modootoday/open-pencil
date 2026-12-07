@@ -1552,4 +1552,351 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&base);
     }
+
+    #[test]
+    fn wave7_ancestors_describe_and_sketch_inspect_strict_validation() {
+        let base = temp_workspace("wave7-doc-read-strict");
+        let workspace = base.join("ws");
+        let outside = base.join("outside");
+        let plugins_dir = base.join("plugins");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(workspace.join("a.fig"), b"fig").unwrap();
+        std::fs::write(workspace.join("demo.sketch"), b"sketch").unwrap();
+        std::fs::write(outside.join("secret.fig"), b"secret").unwrap();
+        std::fs::write(outside.join("secret.sketch"), b"secret").unwrap();
+
+        let nocap_dir = plugins_dir.join("nocap");
+        std::fs::create_dir_all(&nocap_dir).unwrap();
+        std::fs::write(
+            nocap_dir.join("plugin.lua"),
+            r#"
+            return {
+              name = "nocap",
+              version = "0.1.0",
+              description = "No capabilities declared",
+              commands = {
+                call = {
+                  description = "Attempt Wave 7 doc:read calls",
+                  run = function(input)
+                    local m = input.method
+                    if m == "ancestors" then return openpencil.ancestors("a.fig", 0, "1:2")
+                    elseif m == "doc_ancestors" then return openpencil.doc.ancestors("a.fig", 0, "1:2")
+                    elseif m == "describe" then return openpencil.describe("a.fig", 0, "1:2")
+                    elseif m == "doc_describe" then return openpencil.doc.describe("a.fig", 0, "1:2")
+                    elseif m == "sketch_inspect" then return openpencil.sketch_inspect("demo.sketch")
+                    elseif m == "doc_sketch_inspect" then return openpencil.doc.sketch_inspect("demo.sketch")
+                    end
+                    error("unknown method")
+                  end,
+                },
+              },
+            }
+            "#,
+        )
+        .unwrap();
+
+        let patchonly_dir = plugins_dir.join("patchonly");
+        std::fs::create_dir_all(&patchonly_dir).unwrap();
+        std::fs::write(
+            patchonly_dir.join("plugin.lua"),
+            r#"
+            return {
+              name = "patchonly",
+              version = "0.1.0",
+              description = "Has only doc:patch",
+              capabilities = { "doc:patch" },
+              commands = {
+                call = {
+                  description = "Attempt Wave 7 doc:read calls with doc:patch only",
+                  run = function(input)
+                    if input.method == "ancestors" then return openpencil.ancestors("a.fig", 0, "1:2")
+                    elseif input.method == "describe" then return openpencil.doc.describe("a.fig", 0, "1:2")
+                    elseif input.method == "sketch_inspect" then return openpencil.sketch_inspect("demo.sketch")
+                    end
+                    error("unknown method")
+                  end,
+                },
+              },
+            }
+            "#,
+        )
+        .unwrap();
+
+        let host = LuaPluginHost::discover(
+            &plugins_dir,
+            Arc::new(MockDocumentEngine),
+            SafeRoot::new(&workspace).unwrap(),
+            SandboxLimits::default(),
+        )
+        .unwrap();
+
+        let ok = host
+            .eval_script(
+                r#"
+                local anc = openpencil.ancestors("a.fig", 0, "1:2")
+                local doc_anc = openpencil.doc.ancestors({ path = "a.fig" }, nil, "1:2")
+                local desc = openpencil.describe("a.fig", 0, "1:2")
+                local doc_desc = openpencil.doc.describe({ path = "a.fig" }, nil, "1:2")
+                local sk = openpencil.sketch_inspect("demo.sketch")
+                local doc_sk = openpencil.doc.sketch_inspect({ path = "demo.sketch" })
+                return {
+                    op_is_nil = op == nil,
+                    anc_count = #anc,
+                    anc_first_id = anc[1].id,
+                    doc_anc_name = doc_anc[1].name,
+                    desc_page = desc.page_index,
+                    desc_node_id = desc.node.id,
+                    desc_anc_count = #desc.ancestors,
+                    desc_children_count = #desc.children,
+                    doc_desc_width = doc_desc.node.bounds.width,
+                    sk_pages = sk.page_count,
+                    sk_layer_name = sk.pages[1].layers[1].name,
+                    doc_sk_version = doc_sk.app_version,
+                }
+                "#,
+                json!(null),
+            )
+            .unwrap();
+
+        assert_eq!(ok["op_is_nil"], json!(true));
+        assert_eq!(ok["anc_count"], json!(1));
+        assert_eq!(ok["anc_first_id"], json!("0:1"));
+        assert_eq!(ok["doc_anc_name"], json!("Page 1"));
+        assert_eq!(ok["desc_page"], json!(0));
+        assert_eq!(ok["desc_node_id"], json!("1:2"));
+        assert_eq!(ok["desc_anc_count"], json!(1));
+        assert_eq!(ok["desc_children_count"], json!(0));
+        assert_eq!(ok["doc_desc_width"], json!(320.0));
+        assert_eq!(ok["sk_pages"], json!(1));
+        assert_eq!(ok["sk_layer_name"], json!("Card"));
+        assert_eq!(ok["doc_sk_version"], json!("99.0"));
+
+        for method in [
+            "ancestors",
+            "doc_ancestors",
+            "describe",
+            "doc_describe",
+            "sketch_inspect",
+            "doc_sketch_inspect",
+        ] {
+            let err = host
+                .run_command("nocap", "call", json!({ "method": method }))
+                .unwrap_err();
+            assert!(
+                matches!(err, PluginError::SandboxViolation(_)),
+                "{method} must fail closed without doc:read, got {err:?}"
+            );
+        }
+
+        for method in ["ancestors", "describe", "sketch_inspect"] {
+            let err = host
+                .run_command("patchonly", "call", json!({ "method": method }))
+                .unwrap_err();
+            assert!(
+                matches!(err, PluginError::SandboxViolation(_)),
+                "{method} must fail closed with doc:patch only, got {err:?}"
+            );
+        }
+
+        for script in [
+            r#"return openpencil.ancestors("../outside/secret.fig", 0, "1:2")"#,
+            r#"return openpencil.doc.ancestors("../outside/secret.fig", 0, "1:2")"#,
+            r#"return openpencil.describe("../outside/secret.fig", 0, "1:2")"#,
+            r#"return openpencil.doc.describe("../outside/secret.fig", 0, "1:2")"#,
+            r#"return openpencil.sketch_inspect("../outside/secret.sketch")"#,
+            r#"return openpencil.doc.sketch_inspect("../outside/secret.sketch")"#,
+        ] {
+            let err = host.eval_script(script, json!(null)).unwrap_err();
+            assert!(
+                matches!(err, PluginError::Core(CoreError::PathOutsideRoot(_))),
+                "expected PathOutsideRoot for `{script}`, got {err:?}"
+            );
+        }
+
+        for script in [
+            r#"return openpencil.ancestors("a.fig", 0, "   ")"#,
+            r#"return openpencil.doc.describe("a.fig", 0, "")"#,
+        ] {
+            let err = host.eval_script(script, json!(null)).unwrap_err();
+            assert!(
+                matches!(err, PluginError::Lua(_)),
+                "expected validation Lua error for `{script}`, got {err:?}"
+            );
+        }
+
+        let bad_page = host
+            .eval_script(
+                r#"return openpencil.ancestors("a.fig", 9, "1:2")"#,
+                json!(null),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            bad_page,
+            PluginError::Core(CoreError::InvalidPage { .. })
+        ));
+
+        let missing_node = host
+            .eval_script(
+                r#"return openpencil.doc.describe("a.fig", 0, "99:99")"#,
+                json!(null),
+            )
+            .unwrap_err();
+        assert!(matches!(
+            missing_node,
+            PluginError::Core(CoreError::NotFound(_))
+        ));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn wave7_patch_deserializes_all_14_variants_and_validates_inputs() {
+        let base = temp_workspace("wave7-patch-14-strict");
+        let workspace = base.join("ws");
+        let outside = base.join("outside");
+        let plugins_dir = base.join("plugins");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(workspace.join("demo.fig"), b"fig").unwrap();
+        std::fs::write(outside.join("out.fig"), b"fig").unwrap();
+
+        let patch_dir = plugins_dir.join("patcher");
+        std::fs::create_dir_all(&patch_dir).unwrap();
+        std::fs::write(
+            patch_dir.join("plugin.lua"),
+            r#"
+            return {
+              name = "patcher",
+              version = "0.1.0",
+              description = "Exercises all 14 PatchOp variants and validation paths",
+              capabilities = { "doc:read", "doc:patch" },
+              commands = {
+                apply_all = {
+                  description = "Run all 14 PatchOp variants",
+                  run = function()
+                    local ops = {
+                      { op = "rename_node", node_id = "1:2", name = "Renamed" },
+                      { op = "set_text", node_id = "1:3", characters = "Hello" },
+                      { op = "set_visible", node_id = "1:4", visible = false },
+                      { op = "set_opacity", node_id = "1:5", opacity = 0.75 },
+                      { op = "set_solid_fill", node_id = "1:6", color = { r = 1, g = 0, b = 0, a = 1 } },
+                      { op = "set_variable_string", node_id = "var:str", value = "ok" },
+                      { op = "set_variable_float", node_id = "var:flt", value = 16.0 },
+                      { op = "set_variable_color", node_id = "var:clr", color = { r = 0, g = 1, b = 0, a = 1 } },
+                      { op = "set_bounds", node_id = "1:7", x = 10, y = 20, width = 300, height = 120 },
+                      { op = "set_corner_radius", node_id = "1:8", radius = 12 },
+                      { op = "set_stroke", node_id = "1:9", color = { r = 0, g = 0, b = 1, a = 1 }, weight = 2 },
+                      { op = "set_auto_layout", node_id = "1:10", item_spacing = 8, padding_top = 12, padding_right = 12, padding_bottom = 12, padding_left = 12 },
+                      { op = "set_text_style", node_id = "1:11", font_size = 18, line_height = 24, letter_spacing = 0.5 },
+                      { op = "set_variable_boolean", node_id = "var:bool", value = true },
+                    }
+                    local report = openpencil.patch("demo.fig", ops, { dry_run = true })
+                    local partial = openpencil.doc.patch("demo.fig", {
+                      { op = "set_bounds", node_id = "1:7", width = 200 },
+                      { op = "set_stroke", node_id = "1:9", color = { r = 0.2, g = 0.3, b = 0.4, a = 1 } },
+                      { op = "set_auto_layout", node_id = "1:10", item_spacing = 4 },
+                      { op = "set_text_style", node_id = "1:11", font_size = 14 },
+                      { op = "set_variable_boolean", node_id = "var:bool", value = false },
+                    }, { dry_run = true })
+                    return {
+                      op_is_nil = op == nil,
+                      report = report,
+                      partial_changed = partial.changed_count,
+                    }
+                  end,
+                },
+                bad_empty = {
+                  description = "Reject empty ops array",
+                  run = function() return openpencil.patch("demo.fig", {}) end,
+                },
+                bad_type = {
+                  description = "Reject non-table ops",
+                  run = function() return openpencil.patch("demo.fig", "invalid") end,
+                },
+                bad_empty_id = {
+                  description = "Reject blank node_id in PatchOp",
+                  run = function()
+                    return openpencil.patch("demo.fig", {
+                      { op = "set_corner_radius", node_id = "  ", radius = 4 },
+                    })
+                  end,
+                },
+                bad_output_escape = {
+                  description = "Reject SafeRoot escape in output option",
+                  run = function()
+                    return openpencil.patch("demo.fig", {
+                      { op = "set_variable_boolean", node_id = "var:bool", value = true },
+                    }, { output = "../outside/out.fig", dry_run = true })
+                  end,
+                },
+              },
+            }
+            "#,
+        )
+        .unwrap();
+
+        let host = LuaPluginHost::discover(
+            &plugins_dir,
+            Arc::new(MockDocumentEngine),
+            SafeRoot::new(&workspace).unwrap(),
+            SandboxLimits::default(),
+        )
+        .unwrap();
+
+        let out = host.run_command("patcher", "apply_all", json!({})).unwrap();
+        assert_eq!(out["op_is_nil"], json!(true));
+        assert_eq!(out["partial_changed"], json!(5));
+        assert_eq!(out["report"]["changed_count"], json!(14));
+        let expected_fields = [
+            "name",
+            "textData.characters",
+            "visible",
+            "opacity",
+            "fillPaints[0].color",
+            "variableDataValues.textValue",
+            "variableDataValues.floatValue",
+            "variableDataValues.colorValue",
+            "size/transform",
+            "cornerRadius",
+            "strokePaints[0]",
+            "stackSpacing/stackPadding",
+            "textData.style",
+            "variableDataValues.boolValue",
+        ];
+        for (idx, field) in expected_fields.iter().enumerate() {
+            assert_eq!(out["report"]["changes"][idx]["field"], json!(field));
+        }
+
+        let empty_err = host
+            .run_command("patcher", "bad_empty", json!({}))
+            .unwrap_err();
+        assert!(matches!(
+            empty_err,
+            PluginError::Core(CoreError::InvalidPatch(_))
+        ));
+
+        let type_err = host
+            .run_command("patcher", "bad_type", json!({}))
+            .unwrap_err();
+        assert!(matches!(type_err, PluginError::Lua(_)));
+
+        let id_err = host
+            .run_command("patcher", "bad_empty_id", json!({}))
+            .unwrap_err();
+        assert!(matches!(
+            id_err,
+            PluginError::Core(CoreError::InvalidPatch(_))
+        ));
+
+        let out_err = host
+            .run_command("patcher", "bad_output_escape", json!({}))
+            .unwrap_err();
+        assert!(matches!(
+            out_err,
+            PluginError::Core(CoreError::PathOutsideRoot(_))
+        ));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
 }
