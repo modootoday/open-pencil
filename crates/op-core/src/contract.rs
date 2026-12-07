@@ -2,6 +2,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::patch::{PatchOp, PatchReport};
+
 #[derive(Debug, thiserror::Error)]
 pub enum CoreError {
     #[error("I/O error: {0}")]
@@ -14,6 +16,8 @@ pub enum CoreError {
     PathOutsideRoot(PathBuf),
     #[error("not found: {0}")]
     NotFound(String),
+    #[error("invalid patch operation: {0}")]
+    InvalidPatch(String),
     #[error("not yet implemented: {0}")]
     NotImplemented(&'static str),
 }
@@ -108,8 +112,8 @@ pub fn supported_formats() -> Vec<FormatInfo> {
         id: "fig".to_owned(),
         extensions: vec![".fig".to_owned(), ".jam".to_owned(), ".deck".to_owned()],
         readable: true,
-        writable: false,
-        notes: "Native Kiwi + Zstd/Deflate .fig inspection via open-pencil-fig".to_owned(),
+        writable: true,
+        notes: "Native Kiwi + Zstd/Deflate .fig inspection and incremental patching via open-pencil-fig".to_owned(),
     }]
 }
 
@@ -147,6 +151,16 @@ pub trait DocumentEngine: Send + Sync {
         after: &Path,
         page_index: usize,
     ) -> Result<DiffReport, CoreError>;
+    fn patch_file(
+        &self,
+        path: &Path,
+        output: Option<&Path>,
+        ops: &[PatchOp],
+        dry_run: bool,
+    ) -> Result<PatchReport, CoreError> {
+        let _ = (path, output, ops, dry_run);
+        Err(CoreError::NotImplemented("patch_file"))
+    }
 }
 
 #[cfg(test)]

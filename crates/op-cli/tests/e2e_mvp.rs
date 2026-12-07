@@ -298,3 +298,106 @@ fn e2e_mcp_server_dispatches_core_and_plugin_tools_with_safe_root() {
     .expect("escape json");
     assert_eq!(escape_call["result"]["isError"], true);
 }
+
+#[test]
+fn e2e_cli_patches_fig_and_runs_lint_fix() {
+    let root = repo_root();
+    let temp_dir = root.join("target/tmp-e2e-patch");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).expect("create temp dir under root");
+
+    let work_copy = temp_dir.join("work-circle.fig");
+    let patched_out = temp_dir.join("patched-out.fig");
+    std::fs::copy(root.join("verify/fixtures/circle-text.fig"), &work_copy).expect("copy fixture");
+
+    let tree_raw = run_cli(&[
+        "--json",
+        "tree",
+        "target/tmp-e2e-patch/work-circle.fig",
+        "--page",
+        "0",
+    ]);
+    let tree: Value = serde_json::from_str(&tree_raw).expect("tree json");
+    let nodes = tree["nodes"].as_array().expect("nodes array");
+    let target_node = nodes
+        .iter()
+        .find(|n| n["depth"].as_u64() == Some(1))
+        .expect("depth 1 node");
+    let node_id = target_node["id"].as_str().expect("node id");
+
+    // 1. Dry-run does not create output file.
+    let dry_raw = run_cli(&[
+        "--json",
+        "patch",
+        "target/tmp-e2e-patch/work-circle.fig",
+        "--output",
+        "target/tmp-e2e-patch/patched-out.fig",
+        "--rename",
+        &format!("{node_id}="),
+        "--set-opacity",
+        &format!("{node_id}=0.75"),
+    ]);
+    let dry_report: Value = serde_json::from_str(&dry_raw).expect("dry report json");
+    assert_eq!(dry_report["dry_run"], true);
+    assert_eq!(dry_report["wrote"], false);
+    assert!(!patched_out.exists());
+
+    // 2. Write mode creates valid .fig output with blank layer name to trigger lint issue.
+    let write_raw = run_cli(&[
+        "--json",
+        "patch",
+        "target/tmp-e2e-patch/work-circle.fig",
+        "--output",
+        "target/tmp-e2e-patch/patched-out.fig",
+        "--rename",
+        &format!("{node_id}="),
+        "--write",
+    ]);
+    let write_report: Value = serde_json::from_str(&write_raw).expect("write report json");
+    assert_eq!(write_report["dry_run"], false);
+    assert_eq!(write_report["wrote"], true);
+    assert!(patched_out.exists());
+
+    // 3. Lint --fix dry-run reports fix plan without modifying patched_out.
+    let lint_dry_raw = run_cli(&[
+        "--json",
+        "lint",
+        "target/tmp-e2e-patch/patched-out.fig",
+        "--page",
+        "0",
+        "--fix",
+    ]);
+    let lint_dry: Value = serde_json::from_str(&lint_dry_raw).expect("lint dry json");
+    assert!(lint_dry["issue_count"].as_u64().unwrap_or(0) >= 1);
+    assert_eq!(lint_dry["patch"]["dry_run"], true);
+    assert_eq!(lint_dry["patch"]["wrote"], false);
+
+    // 4. Lint --fix --write repairs unnamed-layer in-place atomically.
+    let lint_write_raw = run_cli(&[
+        "--json",
+        "lint",
+        "target/tmp-e2e-patch/patched-out.fig",
+        "--page",
+        "0",
+        "--fix",
+        "--write",
+    ]);
+    let lint_write: Value = serde_json::from_str(&lint_write_raw).expect("lint write json");
+    assert_eq!(lint_write["patch"]["wrote"], true);
+
+    let after_node_raw = run_cli(&[
+        "--json",
+        "node",
+        "target/tmp-e2e-patch/patched-out.fig",
+        node_id,
+        "--page",
+        "0",
+    ]);
+    let after_node: Value = serde_json::from_str(&after_node_raw).expect("after node json");
+    assert!(
+        !after_node["name"].as_str().unwrap_or("").is_empty(),
+        "unnamed layer should be populated by lint --fix"
+    );
+
+    let _ = std::fs::remove_dir_all(&temp_dir);
+}

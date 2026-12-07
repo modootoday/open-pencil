@@ -4,6 +4,7 @@ use crate::contract::{
     CoreError, DiffEntry, DiffReport, DocumentEngine, DocumentInfo, LayerMatch, NodeSummary,
     PageSummary, PageTree, VariableCollectionSummary, VariableSummary, VariablesSummary,
 };
+use crate::patch::{PatchOp, PatchRecordChange, PatchReport};
 
 #[derive(Debug, Default, Clone)]
 pub struct MockDocumentEngine;
@@ -148,6 +149,42 @@ impl DocumentEngine for MockDocumentEngine {
                 path: "1:2".to_owned(),
                 change: "unchanged".to_owned(),
             }],
+        })
+    }
+
+    fn patch_file(
+        &self,
+        path: &Path,
+        output: Option<&Path>,
+        ops: &[PatchOp],
+        dry_run: bool,
+    ) -> Result<PatchReport, CoreError> {
+        let out_path = output.unwrap_or(path);
+        let changes = ops
+            .iter()
+            .map(|op| PatchRecordChange {
+                node_id: op.node_id().to_owned(),
+                field: match op {
+                    PatchOp::RenameNode { .. } => "name".to_owned(),
+                    PatchOp::SetText { .. } => "textData.characters".to_owned(),
+                    PatchOp::SetVisible { .. } => "visible".to_owned(),
+                    PatchOp::SetOpacity { .. } => "opacity".to_owned(),
+                    PatchOp::SetSolidFill { .. } => "fillPaints[0].color".to_owned(),
+                    PatchOp::SetVariableString { .. } => "variableDataValues.textValue".to_owned(),
+                    PatchOp::SetVariableFloat { .. } => "variableDataValues.floatValue".to_owned(),
+                    PatchOp::SetVariableColor { .. } => "variableDataValues.colorValue".to_owned(),
+                },
+            })
+            .collect::<Vec<_>>();
+        Ok(PatchReport {
+            input_path: path.display().to_string(),
+            output_path: out_path.display().to_string(),
+            dry_run,
+            wrote: !dry_run,
+            input_bytes: 0,
+            output_bytes: 0,
+            changed_count: changes.len(),
+            changes,
         })
     }
 }
