@@ -1,0 +1,175 @@
+use std::fmt::Write as _;
+
+use op_core::{
+    DiffReport, DocumentInfo, FormatInfo, LayerMatch, NodeSummary, PageSummary, PageTree,
+    VariablesSummary,
+};
+use op_lua::PluginMeta;
+use serde::Serialize;
+
+use crate::error::CliError;
+
+pub(crate) fn render_output<T: Serialize>(
+    json: bool,
+    value: &T,
+    human: impl FnOnce(&T) -> String,
+) -> Result<String, CliError> {
+    if json {
+        Ok(serde_json::to_string_pretty(value)?)
+    } else {
+        Ok(human(value))
+    }
+}
+
+pub(crate) fn format_formats(formats: &[FormatInfo]) -> String {
+    if formats.is_empty() {
+        return "(no formats)".to_owned();
+    }
+    formats
+        .iter()
+        .map(|fmt| {
+            format!(
+                "{} ({}) [read={}, write={}] - {}",
+                fmt.id,
+                fmt.extensions.join(", "),
+                fmt.readable,
+                fmt.writable,
+                fmt.notes
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(crate) fn format_info(info: &DocumentInfo) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "Path: {}", info.path);
+    let _ = writeln!(out, "Pages: {}", info.page_count);
+    for page in &info.pages {
+        let _ = writeln!(
+            out,
+            "  [{}] {} ({} nodes)",
+            page.index, page.name, page.occurrence_count
+        );
+    }
+    let _ = writeln!(out, "Collections: {}", info.collection_count);
+    let _ = write!(out, "Variables: {}", info.variable_count);
+    out
+}
+
+pub(crate) fn format_pages(pages: &[PageSummary]) -> String {
+    if pages.is_empty() {
+        return "(no pages)".to_owned();
+    }
+    pages
+        .iter()
+        .map(|page| {
+            format!(
+                "[{}] {} ({} nodes)",
+                page.index, page.name, page.occurrence_count
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(crate) fn format_tree(tree: &PageTree) -> String {
+    let mut out = format!("Page [{}] {}", tree.page_index, tree.page_name);
+    for node in &tree.nodes {
+        let indent = "  ".repeat(node.depth);
+        let _ = write!(
+            out,
+            "\n{indent}{} [{}] {} (children: {})",
+            node.id, node.kind, node.name, node.child_count
+        );
+    }
+    out
+}
+
+pub(crate) fn format_node(node: &NodeSummary) -> String {
+    format!(
+        "{} [{}] {} (depth: {}, children: {})",
+        node.id, node.kind, node.name, node.depth, node.child_count
+    )
+}
+
+pub(crate) fn format_layer_matches(matches: &[LayerMatch]) -> String {
+    if matches.is_empty() {
+        return "(no matches)".to_owned();
+    }
+    matches
+        .iter()
+        .map(|item| {
+            format!(
+                "[page {}] {} [{}] {}",
+                item.page_index, item.id, item.kind, item.name
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+pub(crate) fn format_variables(summary: &VariablesSummary) -> String {
+    let mut out = String::new();
+    let _ = writeln!(out, "Collections ({}):", summary.collections.len());
+    if summary.collections.is_empty() {
+        let _ = writeln!(out, "  (none)");
+    } else {
+        for col in &summary.collections {
+            let _ = writeln!(out, "  {} {} ({} modes)", col.id, col.name, col.mode_count);
+        }
+    }
+    let _ = write!(out, "Variables ({}):", summary.variables.len());
+    if summary.variables.is_empty() {
+        let _ = write!(out, "\n  (none)");
+    } else {
+        for var in &summary.variables {
+            let _ = write!(
+                out,
+                "\n  {} {} [{}] (collection: {})",
+                var.id, var.name, var.value_type, var.collection_id
+            );
+        }
+    }
+    out
+}
+
+pub(crate) fn format_diff(report: &DiffReport) -> String {
+    let mut out = format!(
+        "Diff page {}: {} -> {}",
+        report.page_index, report.before, report.after
+    );
+    if report.entries.is_empty() {
+        let _ = write!(out, "\n  (no changes)");
+    } else {
+        for entry in &report.entries {
+            let _ = write!(out, "\n  {}: {}", entry.path, entry.change);
+        }
+    }
+    out
+}
+
+pub(crate) fn format_plugins(plugins: &[PluginMeta]) -> String {
+    if plugins.is_empty() {
+        return "(no plugins)".to_owned();
+    }
+    let mut blocks = Vec::with_capacity(plugins.len());
+    for plugin in plugins {
+        let mut block = format!(
+            "{} v{} - {}",
+            plugin.name, plugin.version, plugin.description
+        );
+        for cmd in &plugin.commands {
+            let _ = write!(block, "\n  command: {} - {}", cmd.name, cmd.description);
+        }
+        for tool in &plugin.tools {
+            let _ = write!(block, "\n  tool: {} - {}", tool.full_name, tool.description);
+        }
+        blocks.push(block);
+    }
+    blocks.join("\n")
+}
+
+pub(crate) fn format_json_value(value: &serde_json::Value) -> Result<String, CliError> {
+    Ok(serde_json::to_string_pretty(value)?)
+}
