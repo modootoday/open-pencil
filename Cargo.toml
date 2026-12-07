@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/op-core",
+  "crates/op-lua",
+  "crates/op-mcp",
+  "crates/op-cli",
+]
+
+[workspace.package]
+edition = "2024"
+version = "0.1.0"
+license = "MIT"
+repository = "https://github.com/modootoday/open-pencil"
+publish = false
+
+[workspace.dependencies]
+op-core = { path = "crates/op-core" }
+op-lua = { path = "crates/op-lua" }
+op-mcp = { path = "crates/op-mcp" }
+open-pencil-fig = "0.3.0"
+open-pencil-scene-graph = "0.2.0"
+mlua = { version = "0.12.3", features = ["lua54", "vendored", "serialize"] }
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+todo = "warn"
+unimplemented = "warn"
+dbg_macro = "warn"
+undocumented_unsafe_blocks = "warn"
+use_self = "warn"
+semicolon_if_nothing_returned = "warn"
+needless_pass_by_value = "warn"
+redundant_closure_for_method_calls = "warn"
+
+[profile.release]
+codegen-units = 1
+lto = true
+strip = true

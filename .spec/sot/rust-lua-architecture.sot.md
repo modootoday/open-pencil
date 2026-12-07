@@ -8,7 +8,7 @@ created: 2026-12-07T20:30:49Z
 updated: 2026-12-07T20:30:49Z
 rel:
   depends_on: [sot:open-pencil/structural-conventions, sot:open-pencil/master-baseline-inventory]
-  governs: [.spec]
+  governs: [.spec, crates, plugins]
 ---
 
 # Lightweight Rust Core and Lua 5.4 Plugin Architecture
