@@ -26,11 +26,11 @@ Version 0.1.0. Normative structure, modularity, directory layout, and lightweigh
 
 4. Depend strictly inward toward pure domain logic:
    - Ring 0 (External): `open-pencil-fig`, `open-pencil-scene-graph` (upstream crates.io).
-   - Ring 1 (`op-core`): Pure headless document model, queries, diff IR, token IR, and `SafeRoot` containment.
-   - Ring 2 (`op-lua`): Sandboxed Lua 5.4 host (`mlua`) and host API bridges over `op-core`.
-   - Ring 3 (`op-mcp`): Native Rust MCP server wiring `op-core` + dynamic tools from `op-lua`.
-   - Ring 4 (`op-cli`): Thin `clap` CLI binary (`openpencil`) composing Rings 1-3.
-5. Composition roots (`op-cli`, `op-mcp`) wire services and format I/O; they MUST NOT re-own domain parsing, variable resolution, or security invariants.
+   - Ring 1 (`open-pencil-core`): Pure headless document model, queries, diff IR, token IR, and `SafeRoot` containment.
+   - Ring 2 (`open-pencil-lua`): Sandboxed Lua 5.4 host (`mlua`) and host API bridges over `open-pencil-core`.
+   - Ring 3 (`open-pencil-mcp`): Native Rust MCP server wiring `open-pencil-core` + dynamic tools from `open-pencil-lua`.
+   - Ring 4 (`open-pencil-cli`): Thin `clap` CLI binary (`openpencil`) composing Rings 1-3.
+5. Composition roots (`open-pencil-cli`, `open-pencil-mcp`) wire services and format I/O; they MUST NOT re-own domain parsing, variable resolution, or security invariants.
 
 ### 3. Anti-Flat-Listing & Context-Based Directories
 
@@ -38,19 +38,19 @@ Version 0.1.0. Normative structure, modularity, directory layout, and lightweigh
 7. Group files by bounded domain context:
    - `.spec/{sot,adr,plan,runbook,research}/`
    - `.agents/rules/` (`NN-kebab.md`)
-   - `crates/op-<context>/{Cargo.toml,src/<domain>/,tests/,testdata/}`
+   - `crates/open-pencil-<context>/{Cargo.toml,src/<domain>/,tests/,testdata/}`
    - `plugins/<plugin-name>/{plugin.lua,lib/*.lua,tests/*.lua}`
    - `verify/scripts/` (deterministic checks)
 
 ### 4. Naming Conventions
 
-8. Workspace crates use `op-<context>` (`op-core`, `op-lua`, `op-mcp`, `op-cli`); installed CLI binary is `openpencil`.
+8. Workspace crates use `open-pencil-<context>` (`open-pencil-core`, `open-pencil-lua`, `open-pencil-mcp`, `open-pencil-cli`); installed CLI binary is `openpencil`.
 9. Rust items follow ecosystem standards (`snake_case` modules/functions, `PascalCase` types/traits, `SCREAMING_SNAKE_CASE` constants).
 10. Lua plugin manifests use `plugin.lua`; plugin tool names exposed through MCP use `plugin:<plugin>:<tool>`.
 
 ### 5. Anti-Fragmentation & Lightweight Budget Law
 
-11. **4-Crate Hard Cap**: The workspace on `modootoday/main` MUST NOT exceed **4 crates** (`op-core`, `op-lua`, `op-mcp`, `op-cli`) unless a superseding active ADR proves dependency-direction or target necessity.
+11. **4-Crate Hard Cap**: The workspace on `modootoday/main` MUST NOT exceed **4 crates** (`open-pencil-core`, `open-pencil-lua`, `open-pencil-mcp`, `open-pencil-cli`) unless a superseding active ADR proves dependency-direction or target necessity.
 12. **Zero JS/Node/Bun Runtime Bloat**: `modootoday/main` MUST NOT reintroduce `package.json`, `bun.lock`, `node_modules/`, Electron/Tauri WebViews, or CanvasKit WASM bundles into the core CLI/MCP workspace.
 13. **Plugin-First Extensibility**: High-churn rules and exporters (lint rules, design analyzers, token/code formatters, agent helpers) belong in sandboxed Lua 5.4 plugins (`plugins/`), NOT compiled as monolithic Rust sub-libraries.
 
@@ -67,4 +67,4 @@ Upstream `master` accumulated 29 packages, 39 internal tool packages, and 1,494 
 
 1. `specfold check` exits 0 with zero warnings.
 2. `python3 verify/scripts/governance-check.py ci` exits 0.
-3. Once `Cargo.toml` exists, `cargo metadata --no-deps` confirms at most 4 workspace members under `crates/op-*`.
+3. Once `Cargo.toml` exists, `cargo metadata --no-deps` confirms at most 4 workspace members under `crates/open-pencil-*`.

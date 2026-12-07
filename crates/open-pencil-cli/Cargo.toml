@@ -1,0 +1,28 @@
+[package]
+name = "open-pencil-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "openpencil"
+path = "src/main.rs"
+
+[features]
+default = []
+http = ["open-pencil-mcp/http"]
+render = ["open-pencil-core/render", "open-pencil-mcp/render"]
+
+[dependencies]
+open-pencil-core.workspace = true
+open-pencil-lua.workspace = true
+open-pencil-mcp.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

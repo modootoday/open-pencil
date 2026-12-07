@@ -334,13 +334,13 @@ local function inspect_page(page_idx, page_name, nodes, detail_by_id, fill_bound
 end
 
 local function check_single_page(file, page_idx, active_rules, needs_details, needs_bindings, max_depth, issues, fix_ops)
-  local tree = op.tree(file, page_idx, nil)
+  local tree = openpencil.tree(file, page_idx, nil)
   local page_name = tree.page_name or ""
   local nodes = tree.nodes or {}
 
   local detail_by_id = {}
   if needs_details then
-    local details = unwrap_details(op.page_details(file, page_idx, nil))
+    local details = unwrap_details(openpencil.page_details(file, page_idx, nil))
     for _, d in ipairs(details) do
       if type(d.id) == "string" then
         detail_by_id[d.id] = d
@@ -350,7 +350,7 @@ local function check_single_page(file, page_idx, active_rules, needs_details, ne
 
   local fill_bound_nodes = {}
   if needs_bindings then
-    fill_bound_nodes = index_fill_bindings(op.bindings(file, page_idx))
+    fill_bound_nodes = index_fill_bindings(openpencil.bindings(file, page_idx))
   end
 
   inspect_page(
@@ -420,7 +420,7 @@ local function run_check(input)
     target_page = parse_non_negative_int(params.page, "page")
   end
 
-  local info = op.info(file)
+  local info = openpencil.info(file)
   local issues = {}
   local fix_ops = {}
   local pages_checked = 0

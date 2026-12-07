@@ -4,42 +4,42 @@
     {
       "name": "analyze",
       "path": "plugins/analyze/plugin.lua",
-      "sha256": "f9dcff0c08439ed58be7e51972f2f497f4fb82fa68fc6b3a6ca1723283a5f866"
+      "sha256": "3a1cbdb0eb774b047b958cf034580dd5b6af9d2d55d1ecd5788685202cd52ceb"
     },
     {
       "name": "drawio",
       "path": "plugins/drawio/plugin.lua",
-      "sha256": "6acb5c1670bfc4b331c07b7c433445903701452f23ee8e86ecd4bacd0b4eb5e0"
+      "sha256": "47650ff23a2380e8e4815061ede0a1ce0545f6b8fb0535018adbcc174cfdccf0"
     },
     {
       "name": "export",
       "path": "plugins/export/plugin.lua",
-      "sha256": "912b2e7a32de62644cb9e6c513a8dd6aeca82bb23a73b2825a447a8ba3ee1154"
+      "sha256": "463fe149a9cda8ff5dd26afa8823028ebbcb0119e50666b82819971962c79942"
     },
     {
       "name": "hello",
       "path": "plugins/hello/plugin.lua",
-      "sha256": "3413580e18c40cd5c339ce45493c02f86aed01125caaf1df6f6eeabb4228d729"
+      "sha256": "92d44ddd9c2d22ffbfbdeab685c531d86ccae3844e1d950c3494a13413ea2ec5"
     },
     {
       "name": "lint",
       "path": "plugins/lint/plugin.lua",
-      "sha256": "438f7e52c30ca23184c9e0361ebb7b9c8d2915d865a86f9ed2685fb5ec242f05"
+      "sha256": "45218d2f78b990e9946743841c0f07e3918a58264ed092ff40038328f3b2974d"
     },
     {
       "name": "mermaid",
       "path": "plugins/mermaid/plugin.lua",
-      "sha256": "bc2b8e58fba68b5b82c8c858ddc1255624a2aca2f72972cf300d6121095701f6"
+      "sha256": "43f4fe0f4c98d67a2f80f7a332bb8b8ec3e1f318afeb1c135d62b316e226d868"
     },
     {
       "name": "pen",
       "path": "plugins/pen/plugin.lua",
-      "sha256": "0e0b69a52ba6dd62bb743f16ffa25f64aad6c1153d3cdee260d27234580e5c05"
+      "sha256": "b9f2986881c8c992f0927c9a3564a52121fd3fcfad0bb17e51e8a86070b61b29"
     },
     {
       "name": "tokens",
       "path": "plugins/tokens/plugin.lua",
-      "sha256": "8833db96ecead81476f27d4b79259400b52661a103bff07d6a07480d6db16a42"
+      "sha256": "e352d8f57f8a274f8032f0d2fd68d270fa61c0b4b9edd51931f2678951fb0ecb"
     }
   ]
 }

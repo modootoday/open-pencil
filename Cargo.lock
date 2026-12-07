@@ -505,20 +505,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
-name = "op-cli"
+name = "open-pencil-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
- "op-core",
- "op-lua",
- "op-mcp",
+ "open-pencil-core",
+ "open-pencil-lua",
+ "open-pencil-mcp",
  "serde",
  "serde_json",
  "thiserror",
 ]
 
 [[package]]
-name = "op-core"
+name = "open-pencil-core"
 version = "0.1.0"
 dependencies = [
  "miniz_oxide 0.9.1",
@@ -529,30 +529,6 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
-]
-
-[[package]]
-name = "op-lua"
-version = "0.1.0"
-dependencies = [
- "mlua",
- "op-core",
- "serde",
- "serde_json",
- "sha2",
- "thiserror",
-]
-
-[[package]]
-name = "op-mcp"
-version = "0.1.0"
-dependencies = [
- "base64",
- "op-core",
- "op-lua",
- "serde",
- "serde_json",
- "tiny_http_dh",
 ]
 
 [[package]]
@@ -570,6 +546,30 @@ dependencies = [
  "typed-index-collections",
  "zrip-core",
  "zrip-decode",
+]
+
+[[package]]
+name = "open-pencil-lua"
+version = "0.1.0"
+dependencies = [
+ "mlua",
+ "open-pencil-core",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
+name = "open-pencil-mcp"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "open-pencil-core",
+ "open-pencil-lua",
+ "serde",
+ "serde_json",
+ "tiny_http_dh",
 ]
 
 [[package]]

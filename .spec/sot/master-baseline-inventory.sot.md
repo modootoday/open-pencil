@@ -18,7 +18,7 @@ Version 0.1.0. Zero-exception baseline inventory of upstream `master@16921e067b8
 ## Disposition Key
 
 - **Adopt-Crate**: Consumed directly from upstream crates.io (`open-pencil-fig`, `open-pencil-scene-graph`) or upstream Rust algorithm.
-- **Core-Rust**: Reimplemented cleanly inside `crates/op-{core,lua,mcp,cli}` without JS/WASM bloat.
+- **Core-Rust**: Reimplemented cleanly inside `crates/open-pencil-{core,lua,mcp,cli}` without JS/WASM bloat.
 - **Lua-Plugin**: Implemented as a sandboxed Lua 5.4 plugin under `plugins/` instead of hardcoding inside Rust core.
 - **Deferred**: Out of scope for Phase 1-3 lightweight CLI/MCP bootstrap; revisit only via explicit ADR.
 - **Drop-Bloat**: Permanently excluded from `modootoday/main` (browser/Vue/Tauri GUI, Cloud SaaS, Bun/npm tooling).
@@ -49,7 +49,7 @@ All features ported from `master` to `modootoday/main` MUST reference their base
 | `public` | `_redirects`, `demo.fig`, OAuth HTML helpers | Drop-Bloat |
 | `skills/open-pencil` | Installable user skill (`SKILL.md` + `references/{cli,design-authoring,mcp-setup,scripting}.md`) | Deferred (re-author cleanly for Rust+Lua `openpencil` CLI & MCP) |
 | `src` | Vue 3 editor app (`app/`, `components/`, `views/`, `service-worker/`, `cloud/`, `metrics/`, `permission/`, `presenter/`, `updater/`, `widget/`) | Drop-Bloat |
-| `tests` | Central Playwright E2E, WebdriverIO native, Figma live, fixtures, shared helpers, integration specs | Core-Rust (small `.fig` fixtures only for `op-core` parity tests; E2E/Playwright/WDIO dropped) |
+| `tests` | Central Playwright E2E, WebdriverIO native, Figma live, fixtures, shared helpers, integration specs | Core-Rust (small `.fig` fixtures only for `open-pencil-core` parity tests; E2E/Playwright/WDIO dropped) |
 | `tools` | 39 private workspace packages across `checks/` (12), `generate/` (12), `release/` (3), `ci/` (5), `dev/` (5), plus root & tsconfig | Drop-Bloat (replaced by `cargo test`/`clippy` + `specfold` + `verify/scripts/governance-check.py`) |
 | `vite` | `@open-pencil/vite-config` (18 modules) | Drop-Bloat |
 
@@ -83,10 +83,10 @@ All features ported from `master` to `modootoday/main` MUST reference their base
 | 16 | `@open-pencil/comark` | Comark Markdown spec bundle reader + Vue component | Drop-Bloat (Markdown spec export -> Lua-Plugin) |
 | 17 | `@open-pencil/collab` | Yjs CRDT room sync + automation RPC schemas | Drop-Bloat (live collab GUI out of scope) |
 | 18 | `@open-pencil/embed` | Iframe `MessagePort`/postMessage frame protocol | Drop-Bloat |
-| 19 | `@open-pencil/core` | Monolithic TS engine (renderer, editor, 123 tools, IO, lint, icons, profiler) | **Core-Rust** (`op-core` slim headless kernel) + **Lua-Plugin** (lint/analyze/export) |
+| 19 | `@open-pencil/core` | Monolithic TS engine (renderer, editor, 123 tools, IO, lint, icons, profiler) | **Core-Rust** (`open-pencil-core` slim headless kernel) + **Lua-Plugin** (lint/analyze/export) |
 | 20 | `@open-pencil/vue` | Headless Vue 3 SDK (69 subpaths, 12-locale i18n) | Drop-Bloat |
-| 21 | `@open-pencil/cli` | `citty` + `agentfmt` 24-command CLI | **Core-Rust** (`op-cli`) + **Lua-Plugin** |
-| 22 | `@open-pencil/mcp` | Hono HTTP/WS/Unix-socket + stdio MCP server | **Core-Rust** (`op-mcp`) + **Lua-Plugin** (dynamic plugin tools) |
+| 21 | `@open-pencil/cli` | `citty` + `agentfmt` 24-command CLI | **Core-Rust** (`open-pencil-cli`) + **Lua-Plugin** |
+| 22 | `@open-pencil/mcp` | Hono HTTP/WS/Unix-socket + stdio MCP server | **Core-Rust** (`open-pencil-mcp`) + **Lua-Plugin** (dynamic plugin tools) |
 | 23 | `@open-pencil/harness` | Pi / HarnessAgent Node companion | Drop-Bloat |
 | 24 | `@open-pencil/oxlint-plugin` | Custom Oxlint rules (`data`, `imports`, `runtime`, `security`, `structure`, `types`) | Drop-Bloat (replaced by Clippy + `governance-check.py`) |
 | 25 | `@open-pencil/feedback` | Cloudflare Worker D1 + PostHog telemetry backend | Drop-Bloat |
@@ -99,30 +99,30 @@ All features ported from `master` to `modootoday/main` MUST reference their base
 
 | # | Command | Mode on `master` | Subcommands / Key Flags | `modootoday/main` Disposition |
 | --- | --- | --- | --- | --- |
-| 1 | `info` | Dual (file/RPC) | `[file] --document-id --page-id --json` | **Core-Rust** (`op-cli` -> `op-core`) |
-| 2 | `pages` | Dual | `[file] --document-id --page-id --json` | **Core-Rust** (`op-cli` -> `op-core`) |
-| 3 | `tree` | Dual | `[file] --depth --page --page-id --json` | **Core-Rust** (`op-cli` -> `op-core`) |
-| 4 | `node` | Dual | `[file] --id --page-id --json` | **Core-Rust** (`op-cli` -> `op-core`) |
-| 5 | `find` | Dual | `[file] --name --type --limit --page --json` | **Core-Rust** (`op-cli` -> `op-core`) |
-| 6 | `query` | Dual | `[file] <selector> --limit --page --json` | **Core-Rust** (compact selector query in `op-core`) |
-| 7 | `variables` | Dual | `[file] --collection --type --json` | **Core-Rust** (`op-cli` -> `op-core` via `open-pencil-scene-graph`) |
-| 8 | `formats` | Headless | `--json` | **Core-Rust** (`op-cli` + registered Lua format plugins) |
+| 1 | `info` | Dual (file/RPC) | `[file] --document-id --page-id --json` | **Core-Rust** (`open-pencil-cli` -> `open-pencil-core`) |
+| 2 | `pages` | Dual | `[file] --document-id --page-id --json` | **Core-Rust** (`open-pencil-cli` -> `open-pencil-core`) |
+| 3 | `tree` | Dual | `[file] --depth --page --page-id --json` | **Core-Rust** (`open-pencil-cli` -> `open-pencil-core`) |
+| 4 | `node` | Dual | `[file] --id --page-id --json` | **Core-Rust** (`open-pencil-cli` -> `open-pencil-core`) |
+| 5 | `find` | Dual | `[file] --name --type --limit --page --json` | **Core-Rust** (`open-pencil-cli` -> `open-pencil-core`) |
+| 6 | `query` | Dual | `[file] <selector> --limit --page --json` | **Core-Rust** (compact selector query in `open-pencil-core`) |
+| 7 | `variables` | Dual | `[file] --collection --type --json` | **Core-Rust** (`open-pencil-cli` -> `open-pencil-core` via `open-pencil-scene-graph`) |
+| 8 | `formats` | Headless | `--json` | **Core-Rust** (`open-pencil-cli` + registered Lua format plugins) |
 | 9 | `fonts` | Dual | `[file] --json` | **Deferred** (font metadata inspection from `.fig` records if needed) |
-| 10 | `tokens` | Dual | `[file] --collection --type --format(css\|tailwind\|dtcg) -o` | **Lua-Plugin** (official token exporter plugin over `op-core` variables) |
-| 11 | `analyze` | Dual | `colors`, `typography`, `spacing`, `clusters`, `overlaps` | **Lua-Plugin** (official analyzer plugin over `op-core` scene tree) |
+| 10 | `tokens` | Dual | `[file] --collection --type --format(css\|tailwind\|dtcg) -o` | **Lua-Plugin** (official token exporter plugin over `open-pencil-core` variables) |
+| 11 | `analyze` | Dual | `colors`, `typography`, `spacing`, `clusters`, `overlaps` | **Lua-Plugin** (official analyzer plugin over `open-pencil-core` scene tree) |
 | 12 | `lint` | Headless | `<file> --preset --rule --fix -o --json --list-rules` | **Lua-Plugin** (rule engine in Lua 5.4 plugins) |
 | 13 | `diff` | Dual + `files` | `files`, `create`, `jsx`, `show`, `apply`, `visual` | **Core-Rust** (`files`/`create` tree diff) + **Lua-Plugin** (`jsx`/patch); `visual` Deferred |
 | 14 | `export` | Dual | `-f (png\|jpg\|webp\|svg\|pdf\|pptx\|fig\|drawio\|md\|spec\|jsx\|html\|vue\|react\|storybook)` | **Lua-Plugin** (`md`, `spec`, `jsx`, `html`, `vue`, `react`, `svg` text emitters); raster/PDF/PPTX Deferred |
 | 15 | `convert` | Headless | `<file> -o -f(fig) --font-policy` | **Deferred** (requires `.fig` writer + interchange importers) |
 | 16 | `import` | Headless | `<file\|url> -f(fig\|json) --css --tailwind ...` | **Deferred** (`pen`/`drawio`/`html` via Lua or native crate later) |
 | 17 | `libraries` | Headless | `list`, `publish` (FS catalog + asset keys) | **Lua-Plugin** / **Deferred** |
-| 18 | `eval` | Dual | `-c/--code --stdin` (JS `figma` API on `master`) | **Core-Rust** (`op-cli plugin eval <script.lua>` replacing unsafe JS `eval` with sandboxed Lua 5.4!) |
-| 19 | `tool` | Dual | `list`, `describe`, `call` | **Core-Rust** (re-targeted to `op-cli plugin list|run` + MCP tool inspector) |
+| 18 | `eval` | Dual | `-c/--code --stdin` (JS `figma` API on `master`) | **Core-Rust** (`open-pencil-cli plugin eval <script.lua>` replacing unsafe JS `eval` with sandboxed Lua 5.4!) |
+| 19 | `tool` | Dual | `list`, `describe`, `call` | **Core-Rust** (re-targeted to `open-pencil-cli plugin list|run` + MCP tool inspector) |
 | 20 | `documents` | App-only RPC | `list`, `open`, `new`, `save`, `close`, `activate` | **Drop-Bloat** (desktop GUI session state; replaced by stateless/MCP workspace root) |
 | 21 | `undo` | App-only RPC | `--document-id --page-id --json` | **Drop-Bloat** (editor GUI history stack) |
 | 22 | `redo` | App-only RPC | `--document-id --page-id --json` | **Drop-Bloat** |
 | 23 | `selection` | App-only RPC | `--document-id --page-id --json` | **Drop-Bloat** |
-| 24 | `settings` | App-only RPC | `get [key]`, `set <key> <value>` | **Drop-Bloat** (replaced by explicit CLI flags / `op-lua` config) |
+| 24 | `settings` | App-only RPC | `get [key]`, `set <key> <value>` | **Drop-Bloat** (replaced by explicit CLI flags / `open-pencil-lua` config) |
 
 ## §4. Core Tools (123), MCP-Only Tools (14), and MCP Server Architecture
 
@@ -143,10 +143,10 @@ All features ported from `master` to `modootoday/main` MUST reference their base
 
 | Category | `master` Inventory | `modootoday/main` Disposition |
 | --- | --- | --- |
-| App Session / Document Lifecycle (8) | `list_documents`, `save_document`, `close_document`, `activate_document`, `undo`, `redo`, `get_settings`, `update_settings` | **Drop-Bloat** (Tauri/browser RPC session controls; replaced by stateless `op-core` file access + `list_plugins`) |
+| App Session / Document Lifecycle (8) | `list_documents`, `save_document`, `close_document`, `activate_document`, `undo`, `redo`, `get_settings`, `update_settings` | **Drop-Bloat** (Tauri/browser RPC session controls; replaced by stateless `open-pencil-core` file access + `list_plugins`) |
 | Root-Gated Filesystem Tools (3) | `open_document`, `list_recent_documents`, `create_document` | **Core-Rust** (`SafeRoot`-contained file inspection tools; `list_recent_documents`/`create_document` Deferred) |
 | Embedded Prompts & Deferred Proxy (3) | `get_authoring_reference`, `get_codegen_prompt`, `call_mcp_tool` | **Lua-Plugin** (guide/prompt resources served cleanly; compact tool count avoids schema-budget proxy bloat) |
-| Transport (`openpencil-mcp`, `openpencil-mcp-http`) | Stdio JSON-RPC + Hono HTTP (`GET /health`, `POST /rpc`, `GET\|PUT /files/*`, `/mcp` Streamable HTTP) + WS `/rpc` + Unix socket `mcp.sock` + `mcp.json` discovery | **Core-Rust** (`op-mcp`: stdio JSON-RPC 2.0 first; optional loopback HTTP + Unix socket later without Node/Hono/WS deps) |
+| Transport (`openpencil-mcp`, `openpencil-mcp-http`) | Stdio JSON-RPC + Hono HTTP (`GET /health`, `POST /rpc`, `GET\|PUT /files/*`, `/mcp` Streamable HTTP) + WS `/rpc` + Unix socket `mcp.sock` + `mcp.json` discovery | **Core-Rust** (`open-pencil-mcp`: stdio JSON-RPC 2.0 first; optional loopback HTTP + Unix socket later without Node/Hono/WS deps) |
 | Security, Scope & Consent | `SafeRoot` symlink `realpath` containment, `createMCPAccess` timing-safe SHA-256 + `mcp\|rpc\|files\|app` scopes, `MCPToolScope` (`document\|selection`), `ToolPolicy` (`allowEval`, `disabledTools`), `stdioPathConsent` | **Core-Rust** (`SafeRoot` mandatory on day 1; stdio consent & scoped HTTP auth retained for daemon/HTTP modes) |
 
 ## §5. All 16 Format Families & All 6 Upstream Rust Crates
@@ -166,7 +166,7 @@ All features ported from `master` to `modootoday/main` MUST reference their base
 | 11 | `svg` | `core/io/formats/svg` + `@open-pencil/html-engine` | **Lua-Plugin** (export) / **Deferred** (`usvg` native Rust import) |
 | 12 | `pdf` | CanvasKit Skia PDF backend | **Deferred** |
 | 13 | `pptx` | `pptxgenjs` | **Drop-Bloat** / **Deferred** |
-| 14 | `jsx` / `tailwind-jsx` | `@open-pencil/design-jsx` + `@open-pencil/dom-css` + `@open-pencil/emit` | **Lua-Plugin** (clean template emitters over `op-core` node IR) |
+| 14 | `jsx` / `tailwind-jsx` | `@open-pencil/design-jsx` + `@open-pencil/dom-css` + `@open-pencil/emit` | **Lua-Plugin** (clean template emitters over `open-pencil-core` node IR) |
 | 15 | `html` / `vue` / `react` / `storybook` | `@open-pencil/dom-css` + `@open-pencil/html-engine` | **Lua-Plugin** (code exporters); HTML->SceneGraph import **Deferred** |
 | 16 | `design-tokens` (`css`, `tailwind`, `dtcg`) | `core/io/formats/design-tokens` + `@open-pencil/scene-graph` | **Core-Rust** (`Variables` resolution via `open-pencil-scene-graph`) + **Lua-Plugin** (CSS/Tailwind/DTCG emitters) |
 
@@ -174,8 +174,8 @@ All features ported from `master` to `modootoday/main` MUST reference their base
 
 | Crate / Target | Version on `master` | Purpose | `modootoday/main` Disposition |
 | --- | --- | --- | --- |
-| `packages/fig/crate` (`open-pencil-fig`) | `0.3.0` (crates.io) | Zero-decode `.fig` zip/Kiwi indexer, cycle repair, instance expansion, overrides, WASM ABI | **Adopt-Crate** (direct crates.io dependency in `op-core`) |
-| `packages/scene-graph/crate` (`open-pencil-scene-graph`) | `0.2.0` (crates.io) | Variable collections, modes, aliases, formulas, layer bindings | **Adopt-Crate** (direct crates.io dependency in `op-core`) |
+| `packages/fig/crate` (`open-pencil-fig`) | `0.3.0` (crates.io) | Zero-decode `.fig` zip/Kiwi indexer, cycle repair, instance expansion, overrides, WASM ABI | **Adopt-Crate** (direct crates.io dependency in `open-pencil-core`) |
+| `packages/scene-graph/crate` (`open-pencil-scene-graph`) | `0.2.0` (crates.io) | Variable collections, modes, aliases, formulas, layer bindings | **Adopt-Crate** (direct crates.io dependency in `open-pencil-core`) |
 | `crates/open-pencil` (`open-pencil`) | `0.3.0` (crates.io) | Umbrella re-export of `fig` + `scene-graph` | **Adopt-Crate** (reference/track via `upstream-sync.yml`) |
 | `packages/fig/model-gen` (`open-pencil-fig-model-gen`) | private | Generates `model.rs` from `fig.kiwi` | Upstream-owned (pulled automatically when `open-pencil-fig` updates) |
 | `packages/html-engine/crate` (`open-pencil-html-engine`) | private WASM | Blitz/Stylo/Parley/Taffy HTML->DOM WASM | **Deferred** (native Rust Blitz can be used directly without WASM if needed later) |

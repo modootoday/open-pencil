@@ -12,10 +12,10 @@ ModooToday's clean-slate, lightweight edition of OpenPencil on `modootoday/main`
 | Layer | Crate / Path | Responsibility |
 | --- | --- | --- |
 | Ring 0 (External) | `open-pencil-fig`, `open-pencil-scene-graph` | Upstream crates.io `.fig` parser and variable/binding resolution |
-| Ring 1 (Core) | `crates/op-core` | Pure Rust `.fig` semantic inspection, schema-driven lossless patching, `SafeRoot` containment, design text reader, and optional `resvg` PNG preview (`--features render`) |
-| Ring 2 (Plugins) | `crates/op-lua`, `plugins/`, `meta/` | Sandboxed Lua 5.4 host (`mlua`) with RAII hook guards, capability manifests, prompt rendering, generated `meta/op.d.lua`, and `plugins.lock` SHA-256 verification |
-| Ring 3 (MCP) | `crates/op-mcp` | MCP 2025 server with 900 KB output budgets, cursor pagination, `fig://doc` resources, Lua prompts, tool annotations, `fig_patch`/`fig_preview_patch`, and optional loopback HTTP (`--features http`) |
-| Ring 4 (CLI) | `crates/op-cli` | Single native binary (`openpencil`) composing semantic inspect, `patch`, `lint`, `analyze`, `tokens`, `export`, optional `preview`, `plugin` management, and `mcp` |
+| Ring 1 (Core) | `crates/open-pencil-core` | Pure Rust `.fig` semantic inspection, schema-driven lossless patching, `SafeRoot` containment, design text reader, and optional `resvg` PNG preview (`--features render`) |
+| Ring 2 (Plugins) | `crates/open-pencil-lua`, `plugins/`, `meta/` | Sandboxed Lua 5.4 host (`mlua`) with RAII hook guards, capability manifests, prompt rendering, generated `meta/openpencil.d.lua`, and `plugins.lock` SHA-256 verification |
+| Ring 3 (MCP) | `crates/open-pencil-mcp` | MCP 2025 server with 900 KB output budgets, cursor pagination, `fig://doc` resources, Lua prompts, tool annotations, `fig_patch`/`fig_preview_patch`, and optional loopback HTTP (`--features http`) |
+| Ring 4 (CLI) | `crates/open-pencil-cli` | Single native binary (`openpencil`) composing semantic inspect, `patch`, `lint`, `analyze`, `tokens`, `export`, optional `preview`, `plugin` management, and `mcp` |
 | Agent Skill | `skills/open-pencil/` | Standalone Agent Skill specification for native `openpencil` CLI and MCP workflows |
 
 ## Quick Start

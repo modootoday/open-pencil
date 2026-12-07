@@ -24,16 +24,16 @@ Version 0.1.0. Normative workflow maximizing throughput across parallel AI agent
 
 ### 2. Wave 0 Contract Freeze (Pre-Swarm Gate)
 
-3. Before spawning parallel Wave 1 lanes, a single Wave 0 PR MUST freeze all Hot Files (`Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `clippy.toml`, `rustfmt.toml`, `spec.toml`) and crate interface traits/DTOs (`op_core::contract`, `op_lua::contract`) plus `.arks/profiles/*.toml`.
+3. Before spawning parallel Wave 1 lanes, a single Wave 0 PR MUST freeze all Hot Files (`Cargo.toml`, `Cargo.lock`, `rust-toolchain.toml`, `clippy.toml`, `rustfmt.toml`, `spec.toml`) and crate interface traits/DTOs (`open_pencil_core::contract`, `open_pencil_lua::contract`) plus `.arks/profiles/*.toml`.
 4. Wave 1 workers MUST NOT modify Hot Files or frozen trait signatures.
 
 ### 3. Wave 1 Disjoint Write-Sets, Leases & Hybrid Workspaces
 
 5. Acquire scoped resource and symbol leases (`arks lease acquire --path|--symbol`) before spawning parallel workers:
-   - `w1-core` (`crates/op-core`) -> Tier 1B `--cow --profile core`
-   - `w1-lua` (`crates/op-lua`) -> Tier 1B `--cow --profile lua` + speculative `arks sandbox fork --count 2 --cow`
-   - `w1-mcp` (`crates/op-mcp`) -> Tier 1B `--cow --profile mcp`
-   - `w1-cli` (`crates/op-cli`) -> Tier 1B `--cow --profile cli`
+   - `w1-core` (`crates/open-pencil-core`) -> Tier 1B `--cow --profile core`
+   - `w1-lua` (`crates/open-pencil-lua`) -> Tier 1B `--cow --profile lua` + speculative `arks sandbox fork --count 2 --cow`
+   - `w1-mcp` (`crates/open-pencil-mcp`) -> Tier 1B `--cow --profile mcp`
+   - `w1-cli` (`crates/open-pencil-cli`) -> Tier 1B `--cow --profile cli`
    - `w1-plugins` (`plugins`) -> Tier 1A `--in-memory`
    - `w1-verify` (`verify`, `deny.toml`, `.github/workflows/release.yml`) -> Tier 1A `--in-memory`
 6. Compiling Tier 1B Cargo workers MUST set distinct `CARGO_TARGET_DIR` paths per lane to eliminate Windows `.cargo-lock` contention while sharing `~/.cargo/registry`.

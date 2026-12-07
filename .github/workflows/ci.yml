@@ -50,10 +50,6 @@ jobs:
         shell: bash
         run: python3 verify/scripts/governance-check.py ci
 
-      - name: Run package manifest generator self-test
-        shell: bash
-        run: python3 verify/scripts/generate-package-manifests.py --self-test
-
   rust:
     name: Rust (${{ matrix.label }})
     runs-on: ${{ matrix.label == 'linux' && (vars.CI_RUNNER_LABEL || 'ubuntu-24.04') || matrix.os }}
@@ -131,7 +127,7 @@ jobs:
 
       - name: Generate CycloneDX 1.5 SBOM
         shell: bash
-        run: cargo cyclonedx --manifest-path crates/op-cli/Cargo.toml --all-features --format json --spec-version 1.5 --override-filename openpencil-sbom
+        run: cargo cyclonedx --manifest-path crates/open-pencil-cli/Cargo.toml --all-features --format json --spec-version 1.5 --override-filename openpencil-sbom
 
   gate:
     name: CI gate

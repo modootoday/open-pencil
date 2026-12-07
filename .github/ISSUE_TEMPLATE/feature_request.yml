@@ -6,6 +6,6 @@ body:
     id: summary
     attributes:
       label: Problem and proposed design
-      description: Explain whether this belongs in Rust core (`op-core`) or as a sandboxed Lua 5.4 plugin (`plugins/`).
+      description: Explain whether this belongs in Rust core (`open-pencil-core`) or as a sandboxed Lua 5.4 plugin (`plugins/`).
     validations:
       required: true

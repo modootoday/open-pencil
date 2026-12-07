@@ -36,25 +36,26 @@ Version 0.1.0. Target architecture on `modootoday/main` replacing the 67-workspa
 | Ring | Crate | Key Dependencies | Forbidden Dependencies |
 | --- | --- | --- | --- |
 | 0 (Upstream) | `open-pencil-fig` 0.3.0, `open-pencil-scene-graph` 0.2.0 | crates.io | Any workspace crate |
-| 1 | `crates/op-core` | `open-pencil-fig`, `open-pencil-scene-graph`, `serde`, `serde_json`, `thiserror` | `mlua`, `clap`, network/HTTP, subprocesses |
-| 2 | `crates/op-lua` | `op-core`, `mlua` (`lua54`, `vendored`, `serialize`), `serde_json` | `clap`, MCP transport, `std::process::Command` |
-| 3 | `crates/op-mcp` | `op-core`, `op-lua`, `serde`, `serde_json` | `clap`, UI frameworks |
-| 4 | `crates/op-cli` (bin `openpencil`) | `op-core`, `op-lua`, `op-mcp`, `clap` | Duplicated domain/parser logic |
+| 1 | `crates/open-pencil-core` | `open-pencil-fig`, `open-pencil-scene-graph`, `serde`, `serde_json`, `thiserror` | `mlua`, `clap`, network/HTTP, subprocesses |
+| 2 | `crates/open-pencil-lua` | `open-pencil-core`, `mlua` (`lua54`, `vendored`, `serialize`), `serde_json` | `clap`, MCP transport, `std::process::Command` |
+| 3 | `crates/open-pencil-mcp` | `open-pencil-core`, `open-pencil-lua`, `serde`, `serde_json` | `clap`, UI frameworks |
+| 4 | `crates/open-pencil-cli` (bin `openpencil`) | `open-pencil-core`, `open-pencil-lua`, `open-pencil-mcp`, `clap` | Duplicated domain/parser logic |
 
 ### 3. Lua 5.4 Sandbox & Plugin Contract
 
 3. **Fail-closed standard library**: Instantiate Lua 5.4 via `mlua` allowing ONLY `StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::UTF8`. `io`, `os`, `package`, `debug`, and `ffi` MUST remain absent (`nil`).
 4. **Bounded execution & RAII hook cleanup**: Enforce default `32 MiB` memory limit (`lua.set_memory_limit`) and instruction-count hook/fuel ceiling via an RAII `HookGuard` (`remove_hook()` on `Drop`) so hooks never leak across normal returns, Lua errors, or Rust unwinds.
-5. **Capability-gated host bridge (`op`) & `meta/op.d.lua`**:
-   - Plugins declare explicit capabilities (`capabilities = { "doc:read" }`, optional `"doc:patch"`). Undeclared capability access fails closed (`SandboxViolation`).
-   - `op.formats()` -> list supported formats
-   - `op.doc.open(path)`, `op.doc.pages(handle)`, `op.doc.tree(handle, page, depth)`, `op.doc.node(...)`, `op.doc.find(...)`, `op.doc.query(...)`, `op.doc.variables(handle)` (`"doc:read"`)
-   - `op.patch(path, ops, opts)` / `op.doc.patch(...)` (`"doc:patch"`)
-   - LuaCATS `---@meta` stubs in `meta/op.d.lua` are auto-generated from Rust host definitions and verified against drift in CI.
+5. **Capability-gated host bridge (`openpencil`) & `meta/openpencil.d.lua`**:
+   - Plugins declare explicit capabilities (`capabilities = { "doc:read" }`, optional `"doc:patch"`). Undeclared capability access fails closed (`SandboxViolation`). Legacy `op` global alias is disabled (`op == nil`).
+   - `openpencil.formats()` -> list supported formats
+   - `openpencil.doc.open(path)`, `openpencil.doc.pages(handle)`, `openpencil.doc.tree(handle, page, depth)`, `openpencil.doc.node(...)`, `openpencil.doc.find(...)`, `openpencil.doc.query(...)`, `openpencil.doc.variables(handle)` (`"doc:read"`)
+   - `openpencil.ancestors(path, page, id)`, `openpencil.describe(path, page, id)`, `openpencil.sketch_inspect(path)` (`"doc:read"`)
+   - `openpencil.patch(path, ops, opts)` / `openpencil.doc.patch(...)` (`"doc:patch"`)
+   - LuaCATS `---@meta` stubs in `meta/openpencil.d.lua` are auto-generated from Rust host definitions and verified against drift in CI.
 6. **Manifest & Integrity Pinning (`plugins/<name>/plugin.lua`, `plugins.lock`)**:
    - Returns `{ name, version, description, capabilities = { ... }, hooks = { lint_rules, analyzers, exporters, transforms, prompts }, commands = { ... }, tools = { ... }, prompts = { ... } }`.
    - `commands.<cmd>` registers `openpencil plugin run <name> <cmd>`.
-   - `tools.<tool>` registers dynamic MCP tool `plugin:<name>:<tool>` with JSON Schema `input_schema` into `op-mcp`.
+   - `tools.<tool>` registers dynamic MCP tool `plugin:<name>:<tool>` with JSON Schema `input_schema` into `open-pencil-mcp`.
    - `prompts.<prompt>` registers MCP prompts (`prompts/list`, `prompts/get`).
    - `plugins.lock` pins SHA-256 hashes of every `plugins/<name>/plugin.lua`, checked via `openpencil plugin verify`.
 
