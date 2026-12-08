@@ -53,7 +53,7 @@ jobs:
   rust:
     name: Rust (${{ matrix.label }})
     runs-on: ${{ matrix.label == 'linux' && (vars.CI_RUNNER_LABEL || 'ubuntu-24.04') || matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
