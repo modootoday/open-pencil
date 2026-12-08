@@ -69,6 +69,11 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: Install Linux font libraries for optional meari features
+        if: runner.os == 'Linux'
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1-dev libfreetype-dev
+
       - name: Show active Rust toolchain
         shell: bash
         run: rustup show
