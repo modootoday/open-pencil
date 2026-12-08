@@ -37,6 +37,11 @@
       "sha256": "b9f2986881c8c992f0927c9a3564a52121fd3fcfad0bb17e51e8a86070b61b29"
     },
     {
+      "name": "pptx",
+      "path": "plugins/pptx/plugin.lua",
+      "sha256": "bce20cbceb0997733ec682dbe2bc7600dee254658da606b7d7ca99cb55039335"
+    },
+    {
       "name": "tokens",
       "path": "plugins/tokens/plugin.lua",
       "sha256": "e352d8f57f8a274f8032f0d2fd68d270fa61c0b4b9edd51931f2678951fb0ecb"
