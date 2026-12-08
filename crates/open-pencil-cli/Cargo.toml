@@ -18,20 +18,25 @@ layout = ["open-pencil-core/layout", "open-pencil-lua/layout", "open-pencil-mcp/
 vector = ["open-pencil-core/vector", "open-pencil-lua/vector", "open-pencil-mcp/vector"]
 pdf = ["render", "open-pencil-core/pdf", "open-pencil-lua/pdf", "open-pencil-mcp/pdf"]
 html-import = ["open-pencil-core/html-import", "open-pencil-lua/html-import", "open-pencil-mcp/html-import"]
-studio = ["render", "layout", "dep:meari", "dep:meari-native", "dep:meari-platform", "dep:meari-paint"]
+studio = ["render", "layout", "html-import", "dep:meari", "dep:meari-dom", "dep:meari-html", "dep:meari-paint", "dep:meari-platform", "dep:anyrender", "dep:anyrender_vello_cpu", "dep:softbuffer", "dep:winit"]
 
 [dependencies]
+anyrender = { workspace = true, optional = true }
+anyrender_vello_cpu = { workspace = true, optional = true }
 open-pencil-core.workspace = true
 open-pencil-lua.workspace = true
 open-pencil-mcp.workspace = true
 clap.workspace = true
 meari = { workspace = true, optional = true }
-meari-native = { workspace = true, optional = true }
+meari-dom = { workspace = true, optional = true }
+meari-html = { workspace = true, optional = true }
 meari-paint = { workspace = true, optional = true }
 meari-platform = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
+softbuffer = { workspace = true, optional = true }
 thiserror.workspace = true
+winit = { workspace = true, optional = true }
 
 [lints]
 workspace = true

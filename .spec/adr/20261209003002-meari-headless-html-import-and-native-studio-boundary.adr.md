@@ -23,7 +23,7 @@ rel:
    - Authorize ONLY `https://github.com/modootoday/meari` in `deny.toml` `allow-git` while keeping `wildcards = "deny"`, `unknown-registry = "deny"`, `unknown-git = "deny"`, zero `osv-scanner` ignores, and `cargo-shear` clean.
 2. **Strict feature isolation**:
    - `html-import` pulls ONLY headless `meari-dom` (`default-features = false`, `features = ["system-fonts", "svg"]`) and `meari-html` (zero `winit`/`wgpu`/`rfd`/display-server deps).
-   - `studio` pulls `meari`, `meari-native` (`features = ["window"]`, CPU+softbuffer without Skia C++ or Node/JS), `meari-platform` (`features = ["window"]`), and `meari-paint` solely inside `open-pencil-cli` under `#[cfg(feature = "studio")]`.
+   - `studio` composes `meari`, `meari-dom`, `meari-html`, `meari-paint`, `meari-platform` (`features = ["window"]`), `anyrender`, `anyrender_vello_cpu`, `softbuffer`, and `winit` (`default-features = false`, omitting `wayland-csd-adwaita`) inside `open-pencil-cli` under `#[cfg(feature = "studio")]` so `Cargo.lock` remains free of unmaintained `ttf-parser` (`RUSTSEC-2026-0192`) with zero `osv-scanner` ignores, Skia C++, or Node/JS.
 3. **Headless CI testability**:
    - Structure `crates/open-pencil-cli/src/studio/` and `studio/` so offscreen frame synthesis, `CustomPaintSurface` scene recording, pointer/selection state, and inspector updates run cleanly in headless unit/E2E tests without a display server.
 
