@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io::Write;
 
 use base64::Engine as _;
@@ -10,6 +11,7 @@ use crate::contract::PluginError;
 const MAX_ZIP_ENTRIES: usize = 256;
 const MAX_ENTRY_UNCOMPRESSED_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TOTAL_UNCOMPRESSED_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_VM_ZIP_BUNDLE_CUMULATIVE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Single file entry accepted by `openpencil.zip_bundle`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,10 +63,17 @@ pub fn build_zip_bundle_base64(entries: &[ZipBundleEntry]) -> Result<String, Plu
 
     let mut out = Vec::new();
     let mut total_uncompressed: usize = 0;
+    let mut seen_paths = HashSet::with_capacity(entries.len());
     {
         let mut archive = ZipArchiveWriter::new(&mut out);
         for entry in entries {
             validate_entry_path(&entry.path)?;
+            if !seen_paths.insert(entry.path.as_str()) {
+                return Err(PluginError::SandboxViolation(format!(
+                    "duplicate zip entry path `{}`",
+                    entry.path
+                )));
+            }
             let raw_bytes = if entry.base64 {
                 base64::engine::general_purpose::STANDARD
                     .decode(&entry.content)
@@ -166,5 +175,19 @@ mod tests {
             base64: false,
         }]);
         assert!(matches!(too_big, Err(PluginError::SandboxViolation(_))));
+
+        let dup = build_zip_bundle_base64(&[
+            ZipBundleEntry {
+                path: "ppt/presentation.xml".to_owned(),
+                content: "<a/>".to_owned(),
+                base64: false,
+            },
+            ZipBundleEntry {
+                path: "ppt/presentation.xml".to_owned(),
+                content: "<b/>".to_owned(),
+                base64: false,
+            },
+        ]);
+        assert!(matches!(dup, Err(PluginError::SandboxViolation(_))));
     }
 }

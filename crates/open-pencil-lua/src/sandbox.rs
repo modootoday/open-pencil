@@ -757,10 +757,30 @@ fn register_openpencil_bridge(
         )
         .map_err(map_lua_error)?;
 
+    let cumulative_zip_bytes = std::cell::Cell::new(0usize);
     let zip_bundle_fn = lua
         .create_function(move |lua, entries_val: Value| {
             require_capability(can_read, "doc:read")?;
             let entries = parse_zip_entries(lua, entries_val)?;
+            let batch_estimate: usize = entries
+                .iter()
+                .map(|entry| {
+                    if entry.base64 {
+                        (entry.content.len() / 4).saturating_mul(3)
+                    } else {
+                        entry.content.len()
+                    }
+                    .max(1)
+                })
+                .fold(0usize, usize::saturating_add);
+            let next_total = cumulative_zip_bytes.get().saturating_add(batch_estimate);
+            if next_total > crate::zip_bundle::MAX_VM_ZIP_BUNDLE_CUMULATIVE_BYTES {
+                return Err(zip_error_to_lua(PluginError::SandboxViolation(format!(
+                    "cumulative zip_bundle payload exceeds {} byte VM budget",
+                    crate::zip_bundle::MAX_VM_ZIP_BUNDLE_CUMULATIVE_BYTES
+                ))));
+            }
+            cumulative_zip_bytes.set(next_total);
             build_zip_bundle_base64(&entries).map_err(zip_error_to_lua)
         })
         .map_err(map_lua_error)?;
@@ -1222,5 +1242,24 @@ mod tests {
         assert_eq!(exporters.get::<String>(1).unwrap(), "pptx");
         let tools: Table = manifest.get("tools").unwrap();
         assert!(tools.get::<Table>("export_pptx").is_ok());
+    }
+
+    #[test]
+    fn zip_bundle_enforces_cumulative_vm_budget_across_calls() {
+        let lua = make_vm("zip-cum-cap", &[PluginCapability::DocRead]);
+        let err = lua
+            .load(
+                r#"
+                local big = string.rep("a", 3 * 1024 * 1024)
+                for i = 1, 12 do
+                  openpencil.zip_bundle({ { path = "part.txt", content = big } })
+                end
+                "#,
+            )
+            .exec()
+            .unwrap_err();
+        assert!(
+            matches!(map_lua_error(err), PluginError::SandboxViolation(msg) if msg.contains("cumulative"))
+        );
     }
 }

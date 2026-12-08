@@ -540,12 +540,19 @@ fn dispatch_export_pdf<D: DocumentEngine>(
             Ok(p) => p,
             Err(err) => return Ok(crate::protocol::tool_result_err(err.to_string())),
         };
-        let resolved_out = match output_path
-            .as_deref()
-            .map(|raw| resolve_path(safe_root, raw))
-        {
-            Some(Ok(p)) => Some(p),
-            Some(Err(err)) => return Ok(crate::protocol::tool_result_err(err.to_string())),
+        let resolved_out = match output_path.as_deref() {
+            Some(raw) => {
+                let Some(root) = safe_root else {
+                    return Ok(crate::protocol::tool_result_err(
+                        "writing `output_path` requires a configured workspace safe_root"
+                            .to_owned(),
+                    ));
+                };
+                match root.resolve(std::path::Path::new(raw)) {
+                    Ok(p) => Some(p),
+                    Err(err) => return Ok(crate::protocol::tool_result_err(err.to_string())),
+                }
+            }
             None => None,
         };
 
@@ -555,11 +562,25 @@ fn dispatch_export_pdf<D: DocumentEngine>(
         };
 
         if let Some(out) = resolved_out {
-            let write = out
-                .parent()
-                .filter(|parent| !parent.as_os_str().is_empty())
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&out, &pdf));
+            let write = (|| -> std::io::Result<()> {
+                if let Some(parent) = out.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let file_name = out
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("export.pdf");
+                let tmp = out.with_file_name(format!(".{file_name}.{}.tmp", std::process::id()));
+                if let Err(err) = std::fs::write(&tmp, &pdf) {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(err);
+                }
+                if let Err(err) = std::fs::rename(&tmp, &out) {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Err(err);
+                }
+                Ok(())
+            })();
             if let Err(err) = write {
                 return Ok(crate::protocol::tool_result_err(format!(
                     "failed to write PDF: {err}"

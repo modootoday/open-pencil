@@ -76,6 +76,47 @@ fn zip_contains_name(bytes: &[u8], name: &str) -> bool {
 }
 
 #[test]
+fn e2e_wave9_binary_cli_smoke_version_and_formats() {
+    let bin = env!("CARGO_BIN_EXE_openpencil");
+    let version = std::process::Command::new(bin)
+        .arg("--version")
+        .output()
+        .expect("spawn openpencil --version");
+    assert!(
+        version.status.success(),
+        "openpencil --version failed: status={:?} stderr={}",
+        version.status,
+        String::from_utf8_lossy(&version.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&version.stdout).contains("openpencil"),
+        "unexpected --version output"
+    );
+
+    let work = ScopedTargetDir::create("bin-smoke");
+    let formats = std::process::Command::new(bin)
+        .args([
+            "--root",
+            &work.dir.to_string_lossy(),
+            "--plugins-dir",
+            &repo_root().join("plugins").to_string_lossy(),
+            "--json",
+            "formats",
+        ])
+        .output()
+        .expect("spawn openpencil --json formats");
+    assert!(
+        formats.status.success(),
+        "openpencil formats failed: status={:?} stderr={}",
+        formats.status,
+        String::from_utf8_lossy(&formats.stderr)
+    );
+    let parsed: Value =
+        serde_json::from_slice(&formats.stdout).expect("valid JSON from openpencil formats");
+    assert!(parsed.as_array().is_some_and(|items| !items.is_empty()));
+}
+
+#[test]
 fn e2e_wave9_scratch_fig_mutate_undo_redo_and_pptx_export() {
     let work = ScopedTargetDir::create("scratch-lifecycle");
     let fig_rel = work.path_rel("deck.fig");
