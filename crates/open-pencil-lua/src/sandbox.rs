@@ -12,6 +12,7 @@ use mlua::{
 use open_pencil_core::{CoreError, DocumentEngine, PatchOp, SafeRoot};
 
 use crate::contract::{PluginCapability, PluginError, SandboxLimits};
+use crate::zip_bundle::{ZipBundleEntry, build_zip_bundle_base64};
 
 const INSTRUCTION_STEP: u32 = 256;
 const MAX_PCALL_DEPTH: usize = 64;
@@ -520,6 +521,35 @@ fn parse_patch_options(
     Ok((output_path, dry_run))
 }
 
+fn parse_zip_entries(lua: &Lua, entries_val: Value) -> mlua::Result<Vec<ZipBundleEntry>> {
+    if !matches!(entries_val, Value::Table(_)) {
+        return Err(mlua::Error::FromLuaConversionError {
+            from: entries_val.type_name(),
+            to: "ZipBundleEntry[]".to_owned(),
+            message: Some(
+                "openpencil.zip_bundle `entries` must be a non-empty array of { path, content, base64? } tables"
+                    .to_owned(),
+            ),
+        });
+    }
+    let entries: Vec<ZipBundleEntry> = lua.from_value(entries_val).map_err(|err| {
+        mlua::Error::RuntimeError(format!("openpencil.zip_bundle invalid entry: {err}"))
+    })?;
+    if entries.is_empty() {
+        return Err(mlua::Error::RuntimeError(
+            "openpencil.zip_bundle requires at least one entry".to_owned(),
+        ));
+    }
+    Ok(entries)
+}
+
+fn zip_error_to_lua(err: PluginError) -> mlua::Error {
+    match err {
+        PluginError::SandboxViolation(msg) => mlua::Error::external(SandboxAbortError(msg)),
+        other => mlua::Error::RuntimeError(format!("openpencil.zip_bundle: {other}")),
+    }
+}
+
 fn make_node_read_handler<R, F>(
     lua: &Lua,
     engine: &Arc<dyn DocumentEngine>,
@@ -727,6 +757,17 @@ fn register_openpencil_bridge(
         )
         .map_err(map_lua_error)?;
 
+    let zip_bundle_fn = lua
+        .create_function(move |lua, entries_val: Value| {
+            require_capability(can_read, "doc:read")?;
+            let entries = parse_zip_entries(lua, entries_val)?;
+            build_zip_bundle_base64(&entries).map_err(zip_error_to_lua)
+        })
+        .map_err(map_lua_error)?;
+    bridge
+        .set("zip_bundle", zip_bundle_fn)
+        .map_err(map_lua_error)?;
+
     attach_shared_handlers(
         &bridge,
         &doc,
@@ -760,4 +801,426 @@ fn register_openpencil_bridge(
         .set("openpencil", readonly_bridge)
         .map_err(map_lua_error)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::io::Read;
+
+    use base64::Engine as _;
+    use open_pencil_core::MockDocumentEngine;
+    use rawzip::ZipArchive;
+
+    use super::*;
+
+    const PPTX_PLUGIN_SRC: &str = include_str!("../../../plugins/pptx/plugin.lua");
+
+    const FAKE_DOC_PRELUDE: &str = r#"
+        local real = openpencil
+        local function solid(r, g, b, a)
+          return { kind = "SOLID", visible = true, opacity = 1, color = { r = r, g = g, b = b, a = a or 1 } }
+        end
+        local function node(id, name, kind, x, y, w, h, extra)
+          local n = {
+            id = id, name = name, kind = kind, depth = 1, child_count = 0, visible = true, opacity = 1,
+            bounds = { x = x, y = y, width = w, height = h }, fills = {}, strokes = {}, effect_count = 0,
+            bound_variables = {},
+          }
+          for k, v in pairs(extra or {}) do n[k] = v end
+          return n
+        end
+        local PAGES = {
+          {
+            { id = "0:1", name = "Cover", kind = "CANVAS", depth = 0, child_count = 4, visible = true, opacity = 1,
+              fills = {}, strokes = {}, effect_count = 0, bound_variables = {} },
+            node("1:1", "Slide <1>", "FRAME", 100, 200, 800, 450, { fills = { solid(1, 1, 1) } }),
+            node("1:2", "Card & Co", "ROUNDED_RECTANGLE", 140, 240, 300, 120,
+              { corner_radius = 24, fills = { solid(1, 0, 0, 0.5) }, strokes = { solid(0, 0, 1) }, stroke_weight = 4 }),
+            node("1:3", "Title", "TEXT", 160, 260, 400, 40, {
+              fills = { solid(0, 0, 0) },
+              text = { characters = "Hello & <World>\nSecond line", font_family = "Inter", font_size = 24 },
+            }),
+            node("1:4", "Hidden", "RECTANGLE", 0, 0, 10, 10, { visible = false, fills = { solid(0, 1, 0) } }),
+          },
+          {
+            { id = "0:2", name = "Second", kind = "CANVAS", depth = 0, child_count = 1, visible = true, opacity = 1,
+              fills = {}, strokes = {}, effect_count = 0, bound_variables = {} },
+            node("2:1", "Box", "RECTANGLE", 10, 10, 100, 50, { fills = { solid(0, 0, 1) } }),
+          },
+        }
+        local INFO = {
+          path = "deck.fig", page_count = 2, collection_count = 0, variable_count = 0,
+          pages = { { index = 0, name = "Cover", occurrence_count = 4 }, { index = 1, name = "Second", occurrence_count = 1 } },
+        }
+        openpencil = {
+          info = function() return INFO end,
+          page_details = function(_, page) return PAGES[(page or 0) + 1] end,
+          zip_bundle = real.zip_bundle,
+        }
+    "#;
+
+    fn temp_root(name: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!(
+            "open-pencil-sandbox-{name}-{}-{}",
+            std::process::id(),
+            name.len()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        root
+    }
+
+    fn make_vm(name: &str, caps: &[PluginCapability]) -> Lua {
+        let root = temp_root(name);
+        let engine: Arc<dyn DocumentEngine> = Arc::new(MockDocumentEngine);
+        let safe_root = SafeRoot::new(&root).unwrap();
+        create_sandboxed_vm(&engine, &safe_root, SandboxLimits::default(), caps).unwrap()
+    }
+
+    fn unzip_base64(encoded: &str) -> BTreeMap<String, String> {
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .unwrap();
+        let archive = ZipArchive::from_slice(&bytes).unwrap();
+        let mut out = BTreeMap::new();
+        for entry_res in archive.entries() {
+            let entry = entry_res.unwrap();
+            let path = String::from_utf8(entry.file_path().as_ref().to_vec()).unwrap();
+            let reader = archive.get_entry(entry.wayfinder()).unwrap();
+            let inflated = miniz_oxide::inflate::decompress_to_vec(reader.data()).unwrap();
+            let mut text = String::new();
+            std::io::Cursor::new(inflated)
+                .read_to_string(&mut text)
+                .unwrap();
+            out.insert(path, text);
+        }
+        out
+    }
+
+    /// Minimal structural XML check: balanced tags, a single root, and no bare ampersands.
+    fn assert_well_formed(path: &str, xml: &str) {
+        let body = xml.strip_prefix("<?xml").map_or(xml, |rest| {
+            rest.split_once("?>").map_or(rest, |(_, after)| after)
+        });
+        let mut stack: Vec<String> = Vec::new();
+        let mut roots = 0usize;
+        let mut rest = body;
+        while let Some(start) = rest.find('<') {
+            let text_between = &rest[..start];
+            for (idx, _) in text_between.match_indices('&') {
+                let tail = &text_between[idx..];
+                assert!(
+                    ["&amp;", "&lt;", "&gt;", "&quot;", "&apos;", "&#"]
+                        .iter()
+                        .any(|ent| tail.starts_with(ent)),
+                    "{path}: bare ampersand in text"
+                );
+            }
+            let end = rest[start..]
+                .find('>')
+                .map(|e| e + start)
+                .unwrap_or_else(|| panic!("{path}: unterminated tag"));
+            let tag = &rest[start + 1..end];
+            if let Some(name) = tag.strip_prefix('/') {
+                let open = stack.pop().unwrap_or_else(|| panic!("{path}: stray close"));
+                assert_eq!(open, name.trim(), "{path}: mismatched close tag");
+            } else {
+                let self_closing = tag.ends_with('/');
+                let name = tag
+                    .trim_end_matches('/')
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_owned();
+                assert!(!name.is_empty(), "{path}: empty tag name");
+                if stack.is_empty() {
+                    roots += 1;
+                }
+                if !self_closing {
+                    stack.push(name);
+                }
+            }
+            rest = &rest[end + 1..];
+        }
+        assert!(stack.is_empty(), "{path}: unclosed tags {stack:?}");
+        assert_eq!(roots, 1, "{path}: expected exactly one root element");
+    }
+
+    #[allow(clippy::needless_pass_by_value)]
+    fn run_pptx_export(
+        lua: &Lua,
+        command: &str,
+        input: serde_json::Value,
+    ) -> Result<serde_json::Value, PluginError> {
+        let (_hook, guard) =
+            attach_instruction_hook(lua, SandboxLimits::default().max_instructions)?;
+        let chunk = format!("{FAKE_DOC_PRELUDE}\n{PPTX_PLUGIN_SRC}");
+        let manifest: Table = lua.load(&chunk).eval().map_err(map_lua_error)?;
+        let commands: Table = manifest.get("commands").map_err(map_lua_error)?;
+        let cmd: Table = commands.get(command).map_err(map_lua_error)?;
+        let run: Function = cmd.get("run").map_err(map_lua_error)?;
+        let input_val = json_to_lua(lua, &input)?;
+        let result: Value = run.call(input_val).map_err(map_lua_error)?;
+        guard.check()?;
+        lua_to_json(lua, result)
+    }
+
+    fn export_parts(lua: &Lua) -> (serde_json::Value, BTreeMap<String, String>) {
+        let out = run_pptx_export(
+            lua,
+            EXPORT_COMMAND,
+            serde_json::json!({ "file": "deck.fig" }),
+        )
+        .unwrap();
+        let data = out["data"].as_str().unwrap().to_owned();
+        let parts = unzip_base64(&data);
+        (out, parts)
+    }
+
+    #[test]
+    fn zip_bundle_requires_doc_read_capability() {
+        let lua = make_vm("zip-nocap", &[]);
+        let err = lua
+            .load(r#"return openpencil.zip_bundle({ { path = "a.txt", content = "x" } })"#)
+            .eval::<String>()
+            .map_err(map_lua_error)
+            .unwrap_err();
+        assert!(
+            matches!(&err, PluginError::SandboxViolation(msg) if msg.contains("doc:read")),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    #[test]
+    fn zip_bundle_builds_archive_with_deflated_entries() {
+        let lua = make_vm("zip-ok", &[PluginCapability::DocRead]);
+        let encoded: String = lua
+            .load(
+                r#"return openpencil.zip_bundle({
+                    { path = "a/b.txt", content = "hello" },
+                    { path = "bin.dat", content = "AQID", base64 = true },
+                })"#,
+            )
+            .eval()
+            .unwrap();
+        let parts = unzip_base64(&encoded);
+        assert_eq!(parts.get("a/b.txt").map(String::as_str), Some("hello"));
+        assert_eq!(
+            parts.get("bin.dat").map(String::as_str),
+            Some("\u{1}\u{2}\u{3}")
+        );
+    }
+
+    #[test]
+    fn zip_bundle_rejects_unsafe_paths_even_inside_pcall() {
+        let lua = make_vm("zip-traversal", &[PluginCapability::DocRead]);
+        let (_hook, guard) = attach_instruction_hook(&lua, 100_000).unwrap();
+        let res = lua
+            .load(
+                r#"
+                local ok = pcall(openpencil.zip_bundle, { { path = "../escape.txt", content = "x" } })
+                return ok
+                "#,
+            )
+            .eval::<bool>();
+        let err = res.map_err(map_lua_error).unwrap_err();
+        assert!(
+            matches!(&err, PluginError::SandboxViolation(msg) if msg.contains("invalid zip entry path")),
+            "unexpected error: {err:?}"
+        );
+        assert!(guard.check().is_err());
+    }
+
+    #[test]
+    fn zip_bundle_rejects_malformed_entry_lists() {
+        let lua = make_vm("zip-malformed", &[PluginCapability::DocRead]);
+        for code in [
+            r#"return openpencil.zip_bundle("nope")"#,
+            "return openpencil.zip_bundle({})",
+            r#"return openpencil.zip_bundle({ { path = 1 } })"#,
+            r#"return openpencil.zip_bundle({ { path = "a.bin", content = "***", base64 = true } })"#,
+        ] {
+            assert!(lua.load(code).eval::<String>().is_err(), "accepted: {code}");
+        }
+    }
+
+    #[test]
+    fn pptx_plugin_emits_required_ooxml_parts_for_every_page() {
+        let lua = make_vm("pptx-parts", &[PluginCapability::DocRead]);
+        let (out, parts) = export_parts(&lua);
+        assert_eq!(out["slide_count"], serde_json::json!(2));
+        assert_eq!(out["filename"], serde_json::json!("deck.pptx"));
+        for required in [
+            "[Content_Types].xml",
+            "_rels/.rels",
+            "ppt/presentation.xml",
+            "ppt/_rels/presentation.xml.rels",
+            "ppt/slideMasters/slideMaster1.xml",
+            "ppt/slideMasters/_rels/slideMaster1.xml.rels",
+            "ppt/slideLayouts/slideLayout1.xml",
+            "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+            "ppt/theme/theme1.xml",
+            "ppt/slides/slide1.xml",
+            "ppt/slides/_rels/slide1.xml.rels",
+            "ppt/slides/slide2.xml",
+            "ppt/slides/_rels/slide2.xml.rels",
+        ] {
+            assert!(parts.contains_key(required), "missing part {required}");
+        }
+        assert_eq!(parts.len(), 13);
+        for (path, xml) in &parts {
+            assert_well_formed(path, xml);
+        }
+        let content_types = &parts["[Content_Types].xml"];
+        assert!(content_types.contains("/ppt/slides/slide2.xml"));
+        let presentation = &parts["ppt/presentation.xml"];
+        assert!(presentation.contains(r#"<p:sldId id="257" r:id="rId3"/>"#));
+        assert!(parts["ppt/_rels/presentation.xml.rels"].contains("slides/slide2.xml"));
+    }
+
+    #[test]
+    fn pptx_plugin_maps_shapes_text_and_escapes_xml() {
+        let lua = make_vm("pptx-shapes", &[PluginCapability::DocRead]);
+        let (_out, parts) = export_parts(&lua);
+        let slide1 = &parts["ppt/slides/slide1.xml"];
+        assert!(slide1.contains("Hello &amp; &lt;World&gt;"));
+        assert!(!slide1.contains("Hello & <World>"));
+        assert!(slide1.contains(r#"name="Slide &lt;1&gt;""#));
+        assert!(slide1.contains(r#"name="Card &amp; Co""#));
+        assert!(
+            slide1.contains(r#"<a:srgbClr val="FFFFFF"/>"#) || slide1.contains(r#"val="FFFFFF""#)
+        );
+        assert!(slide1.contains(r#"<a:alpha val="50000"/>"#));
+        assert!(slide1.contains(r#"sz="1800""#));
+        assert!(slide1.contains(r#"typeface="Inter""#));
+        assert!(!slide1.contains(r#"name="Hidden""#));
+        let slide2 = &parts["ppt/slides/slide2.xml"];
+        assert!(slide2.contains(r#"name="Box""#));
+        assert!(slide2.contains(r#"val="0000FF""#));
+    }
+
+    #[test]
+    fn pptx_plugin_requires_file_parameter() {
+        let lua = make_vm("pptx-nofile", &[PluginCapability::DocRead]);
+        let err = run_pptx_export(&lua, EXPORT_COMMAND, serde_json::json!({})).unwrap_err();
+        assert!(err.to_string().contains("missing required parameter: file"));
+    }
+
+    #[test]
+    fn pptx_plugin_stays_within_default_sandbox_budget_for_large_pages() {
+        let lua = make_vm("pptx-budget", &[PluginCapability::DocRead]);
+        let big = r#"
+            local base_page = PAGES[1]
+            local crowd = { base_page[1] }
+            for i = 1, 300 do
+              crowd[#crowd + 1] = node("9:" .. i, "Item " .. i, i % 3 == 0 and "TEXT" or "RECTANGLE",
+                (i % 20) * 40, math.floor(i / 20) * 30, 36, 24, {
+                  fills = { solid(0.2, 0.4, 0.6) },
+                  text = i % 3 == 0 and { characters = "Row " .. i, font_size = 12 } or nil,
+                })
+            end
+            PAGES[1] = crowd
+        "#;
+        let (_hook, guard) =
+            attach_instruction_hook(&lua, SandboxLimits::default().max_instructions).unwrap();
+        let chunk = format!("{}\n{big}\n{PPTX_PLUGIN_SRC}", FAKE_DOC_PRELUDE);
+        let manifest: Table = lua.load(&chunk).eval().unwrap();
+        let commands: Table = manifest.get("commands").unwrap();
+        let cmd: Table = commands.get(EXPORT_COMMAND).unwrap();
+        let run: Function = cmd.get("run").unwrap();
+        let input = json_to_lua(&lua, &serde_json::json!({ "file": "deck.fig" })).unwrap();
+        let result: Value = run.call(input).map_err(map_lua_error).unwrap();
+        guard.check().unwrap();
+        let out = lua_to_json(&lua, result).unwrap();
+        assert_eq!(out["slide_count"], serde_json::json!(2));
+        assert!(out["shape_count"].as_u64().unwrap_or(0) >= 300);
+    }
+
+    const EXPORT_COMMAND: &str = "export";
+
+    #[test]
+    fn pptx_plugin_normalizes_deck_size_from_frame_bounds() {
+        let lua = make_vm("pptx-size", &[PluginCapability::DocRead]);
+        let (out, parts) = export_parts(&lua);
+        // Page 1 union bounds are 800x450 px (the largest page), so the deck is 800x450 px in EMU.
+        assert_eq!(out["slide_width_emu"], serde_json::json!(7_620_000));
+        assert_eq!(out["slide_height_emu"], serde_json::json!(4_286_250));
+        assert!(parts["ppt/presentation.xml"].contains(r#"<p:sldSz cx="7620000" cy="4286250"/>"#));
+        // Slide 2 is re-origined to its own bounds: the box sits at offset 0,0.
+        assert!(
+            parts["ppt/slides/slide2.xml"]
+                .contains(r#"<a:off x="0" y="0"/><a:ext cx="952500" cy="476250"/>"#)
+        );
+    }
+
+    #[test]
+    fn pptx_plugin_emits_round_rect_adj_and_strokes() {
+        let lua = make_vm("pptx-round", &[PluginCapability::DocRead]);
+        let (_out, parts) = export_parts(&lua);
+        let slide1 = &parts["ppt/slides/slide1.xml"];
+        // 24px radius over a 120px short side => 20% of the shape => adj 20000.
+        assert!(
+            slide1.contains(r#"prst="roundRect"><a:avLst><a:gd name="adj" fmla="val 20000"/>"#)
+        );
+        // 4px stroke => 38100 EMU, blue.
+        assert!(slide1.contains(
+            r#"<a:ln w="38100"><a:solidFill><a:srgbClr val="0000FF"/></a:solidFill></a:ln>"#
+        ));
+        // Plain frame keeps rect geometry with no outline.
+        assert!(slide1.contains(r#"prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="FFFFFF"/></a:solidFill><a:ln><a:noFill/></a:ln>"#));
+    }
+
+    #[test]
+    fn pptx_plugin_emits_line_breaks_and_alignment() {
+        let lua = make_vm("pptx-text", &[PluginCapability::DocRead]);
+        let (_out, parts) = export_parts(&lua);
+        let slide1 = &parts["ppt/slides/slide1.xml"];
+        assert!(slide1.contains(r#"<a:pPr algn="l">"#));
+        assert!(slide1.contains("</a:r><a:br/><a:r>"));
+        assert!(slide1.contains("Second line"));
+
+        let lua = make_vm("pptx-text-center", &[PluginCapability::DocRead]);
+        let out = run_pptx_export(
+            &lua,
+            EXPORT_COMMAND,
+            serde_json::json!({ "file": "deck.fig", "align": "center", "pages": [0] }),
+        )
+        .unwrap();
+        assert_eq!(out["slide_count"], serde_json::json!(1));
+        let parts = unzip_base64(out["data"].as_str().unwrap());
+        assert!(parts["ppt/slides/slide1.xml"].contains(r#"<a:pPr algn="ctr">"#));
+        assert!(!parts.contains_key("ppt/slides/slide2.xml"));
+    }
+
+    #[test]
+    fn pptx_plugin_validates_page_and_alignment_inputs() {
+        let lua = make_vm("pptx-bad-input", &[PluginCapability::DocRead]);
+        let err = run_pptx_export(
+            &lua,
+            EXPORT_COMMAND,
+            serde_json::json!({ "file": "deck.fig", "pages": [5] }),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("out of range"));
+
+        let lua = make_vm("pptx-bad-align", &[PluginCapability::DocRead]);
+        let err = run_pptx_export(
+            &lua,
+            EXPORT_COMMAND,
+            serde_json::json!({ "file": "deck.fig", "align": "diagonal" }),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("align must be one of"));
+    }
+
+    #[test]
+    fn pptx_plugin_declares_exporter_hook_and_mcp_tool() {
+        let lua = make_vm("pptx-manifest", &[PluginCapability::DocRead]);
+        let manifest: Table = lua.load(PPTX_PLUGIN_SRC).eval().unwrap();
+        let hooks: Table = manifest.get("hooks").unwrap();
+        let exporters: Table = hooks.get("exporters").unwrap();
+        assert_eq!(exporters.get::<String>(1).unwrap(), "pptx");
+        let tools: Table = manifest.get("tools").unwrap();
+        assert!(tools.get::<Table>("export_pptx").is_ok());
+    }
 }
