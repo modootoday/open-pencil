@@ -716,6 +716,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::needless_pass_by_value)]
     fn rpc<D: DocumentEngine, P: PluginHostApi>(
         server: &McpServer<D, P>,
         method: &str,
@@ -728,6 +729,7 @@ mod tests {
             .unwrap_or(Value::Null)
     }
 
+    #[allow(clippy::needless_pass_by_value)]
     fn call<D: DocumentEngine, P: PluginHostApi>(
         server: &McpServer<D, P>,
         name: &str,

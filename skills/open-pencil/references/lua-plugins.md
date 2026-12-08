@@ -93,6 +93,7 @@ All shared document helpers are exposed identically on both `openpencil.*` and `
 | `openpencil.describe(target, page?, node_id)` | `NodeDescribe` | Combined node detail, ancestors, and children |
 | `openpencil.sketch_inspect(target)` | `SketchDocumentSummary` | Pure-Rust `.sketch` ZIP+JSON inspection |
 | `openpencil.read_text(target)` | `string` | UTF-8 text up to 4 MiB for allowlisted extensions |
+| `openpencil.zip_bundle(entries)` | `string` | Build bounded in-memory Deflate ZIP (`ZipBundleEntry[]`) returned as base64 |
 
 `openpencil.read_text` allows only `.pen`, `.drawio`, `.dio`, `.mmd`, `.mermaid`, `.svg`, `.json`, `.md`, and `.txt` inside `SafeRoot`.
 
@@ -140,3 +141,4 @@ openpencil plugin verify --lockfile plugins.lock
 | `pen` | `doc:read` | `inspect` | Inspect `.pen` JSON themes, variables, frames, and nodes |
 | `drawio` | `doc:read` | `inspect`, `export` | Inspect `.drawio`/`.dio` XML and export `.fig` trees to `<mxfile>` XML |
 | `mermaid` | `doc:read` | `inspect`, `export` | Inspect `.mmd`/`.mermaid` graphs and export `.fig` trees to `flowchart TD` |
+| `pptx` | `doc:read` | `export`, `export_pptx` | Export multi-slide OOXML `.pptx` archives via `openpencil.zip_bundle` |

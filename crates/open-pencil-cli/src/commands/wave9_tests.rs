@@ -53,6 +53,7 @@ fn json_of(raw: &str) -> Value {
     serde_json::from_str(raw).unwrap_or(Value::Null)
 }
 
+#[allow(clippy::needless_pass_by_value)]
 fn assert_escape<T: std::fmt::Debug>(result: Result<T, CliError>) {
     assert!(
         matches!(result, Err(CliError::Core(CoreError::PathOutsideRoot(_)))),

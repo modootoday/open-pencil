@@ -9,7 +9,7 @@ use crate::format::{self, ExportArtifactReport};
 use crate::{Cli, CliError, rel_path_for_lua};
 
 /// Keys a `pptx` plugin result may use to carry the base64-encoded ZIP payload.
-const PPTX_PAYLOAD_KEYS: &[&str] = &["zip_base64", "base64", "output_base64", "output"];
+const PPTX_PAYLOAD_KEYS: &[&str] = &["zip_base64", "data", "base64", "output_base64", "output"];
 
 /// Executes `export`, routing `pdf` to the core engine, `pptx` to the Lua `pptx` plugin, and
 /// every other format to the Lua `export` plugin.

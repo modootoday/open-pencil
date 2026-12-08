@@ -18,7 +18,7 @@ Lightweight single-binary headless tooling built from 4 workspace crates (`open-
   ```sh
   cargo build --release --locked --bin openpencil
   ```
-- **Full binary** (adds Streamable HTTP `--features http` and pure-Rust `resvg` PNG preview `--features render`):
+- **Full binary** (adds Streamable HTTP `--features http`, `taffy` auto-layout `--features layout`, 2D booleans `--features vector`, `resvg` PNG preview + pixel diff `--features render`, SVG-to-PDF `--features pdf`, `meari` headless HTML import `--features html-import`, and optional `meari` native desktop Studio `--features studio`):
   ```sh
   cargo build --release --locked --all-features --bin openpencil
   ```
@@ -26,8 +26,10 @@ Lightweight single-binary headless tooling built from 4 workspace crates (`open-
 ## Core Capabilities
 
 - **Document inspection & diffing**: inspect `.fig`/`.jam`/`.deck` and `.sketch` files (`info`, `pages`, `tree`, `node --detail`, `find`, `query`, `variables --resolve`, `components`, `bindings`, `fonts`, `specs`, `sketch`, `diff [create|show|apply|jsx]`).
+- **Document creation, structural mutations & op-log**: create blank scratch `.fig` files (`create`), apply structural node creation/cloning/reparenting/deletion (`mutate`), track atomic `.openpencil/oplog/` history (`history`, `undo`, `redo`), and diff rendered pixels (`diff pixels`).
+- **Auto-layout, booleans, PDF & HTML import**: compute Flexbox boxes (`layout` via `taffy`), perform 2D SVG booleans (`boolean` via `kurbo`+`i_overlay`), export PDF (`export --format pdf` via `resvg`+`pdf-writer`), convert HTML+CSS to `.fig` (`import html` via `meari`), and inspect/launch optional native Studio UI (`studio`).
 - **Lossless incremental patching**: modify `.fig` records via Kiwi wire-level patching (`patch` with dry-run default and atomic `--write`), supporting names, text, visibility, opacity, fills, bounds, corner radius, strokes, auto-layout, text styles, and boolean/string/float/color variables.
-- **Sandboxed Lua 5.4 plugins**: run lint rules (`lint` with presets and `--fix`), design analyzers (`analyze`), DTCG/CSS/Tailwind token extraction & import (`tokens`), exports (`markdown`, `spec`, `svg`, `jsx`, `tailwind-jsx`, `html`, `vue`, `react`, `component-map`, `storybook`, plus `drawio` and `mermaid` plugins), and `.pen`/`.drawio`/`.mermaid` inspection through `openpencil.*` and `openpencil.doc.*`.
+- **Sandboxed Lua 5.4 plugins**: run lint rules (`lint` with presets and `--fix`), design analyzers (`analyze`), DTCG/CSS/Tailwind token extraction & import (`tokens`), exports (`markdown`, `spec`, `svg`, `jsx`, `tailwind-jsx`, `html`, `vue`, `react`, `component-map`, `storybook`, plus `drawio`, `mermaid`, and pure-Lua OOXML `pptx` via `openpencil.zip_bundle`), and `.pen`/`.drawio`/`.mermaid` inspection through `openpencil.*` and `openpencil.doc.*`.
 - **MCP 2025 server**: serve tools, `fig://doc` resources, and Lua prompts over stdio or bearer-scoped loopback HTTP (`--http`) with `ToolPolicy` (`--disable-tool`, `--no-eval`), unauthenticated `GET /health`, and `900_000`-byte response budgets.
 - **Containment & integrity**: enforce symlink-safe `SafeRoot` path resolution via `--root <dir>` and verify plugin SHA-256 checksums against `plugins.lock`.
 
