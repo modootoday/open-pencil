@@ -9,11 +9,14 @@ use open_pencil_scene_graph::variables::{ReadError, VariableType};
 use serde::Serialize;
 
 use crate::contract::{
-    ComponentSummary, CoreError, DiffEntry, DiffReport, DocumentEngine, DocumentInfo, FontSummary,
-    LayerBindingSummary, LayerMatch, NodeDescribe, NodeDetail, NodeDiffReport, NodeSummary,
-    PageSummary, PageTree, ResolvedVariablesReport, SketchDocumentSummary, SpecSummary,
+    BooleanOpKind, BooleanPathResult, ComponentSummary, ComputedLayoutTree, CoreError, DiffEntry,
+    DiffReport, DocumentEngine, DocumentInfo, FontSummary, HtmlImportOptions, HtmlImportReport,
+    LayerBindingSummary, LayerMatch, MutationReport, NodeDescribe, NodeDetail, NodeDiffReport,
+    NodeSummary, OpLogActionReport, OpLogEntry, PageSummary, PageTree, PixelDiffReport,
+    ResolvedVariablesReport, SketchDocumentSummary, SpecSummary, StructuralOp,
     VariableCollectionSummary, VariableSummary, VariablesSummary,
 };
+use crate::oplog::{list_oplog_entries, redo_fig_oplog, undo_fig_oplog};
 use crate::patch::{PatchOp, PatchReport, patch_fig_file};
 use crate::safe_root::SafeRoot;
 use crate::semantic::{
@@ -22,6 +25,7 @@ use crate::semantic::{
     extract_resolved_variables, extract_specs, read_design_text_file,
 };
 use crate::sketch::inspect_sketch_file;
+use crate::writer::{create_blank_fig, mutate_fig_file};
 
 /// Native `.fig` document engine backed by `open-pencil-fig` and `open-pencil-scene-graph`.
 #[derive(Debug, Clone)]
@@ -337,6 +341,158 @@ impl DocumentEngine for FigDocumentEngine {
 
     fn sketch_inspect(&self, path: &Path) -> Result<SketchDocumentSummary, CoreError> {
         inspect_sketch_file(&self.safe_root, path)
+    }
+
+    fn create_fig(
+        &self,
+        path: &Path,
+        page_name: Option<&str>,
+    ) -> Result<MutationReport, CoreError> {
+        create_blank_fig(&self.safe_root, path, page_name)
+    }
+
+    fn mutate_fig(
+        &self,
+        path: &Path,
+        ops: &[StructuralOp],
+        record_oplog: bool,
+    ) -> Result<MutationReport, CoreError> {
+        mutate_fig_file(&self.safe_root, path, ops, record_oplog)
+    }
+
+    fn undo_fig(&self, path: &Path) -> Result<OpLogActionReport, CoreError> {
+        undo_fig_oplog(&self.safe_root, path)
+    }
+
+    fn redo_fig(&self, path: &Path) -> Result<OpLogActionReport, CoreError> {
+        redo_fig_oplog(&self.safe_root, path)
+    }
+
+    fn history_fig(&self, path: &Path) -> Result<Vec<OpLogEntry>, CoreError> {
+        list_oplog_entries(&self.safe_root, path)
+    }
+
+    #[cfg(feature = "layout")]
+    fn compute_layout(
+        &self,
+        path: &Path,
+        page_index: usize,
+        viewport_width: f32,
+        viewport_height: f32,
+    ) -> Result<ComputedLayoutTree, CoreError> {
+        let doc = self.open_document(path)?;
+        crate::layout::compute_page_layout(&doc, page_index, viewport_width, viewport_height)
+    }
+
+    #[cfg(not(feature = "layout"))]
+    fn compute_layout(
+        &self,
+        path: &Path,
+        page_index: usize,
+        viewport_width: f32,
+        viewport_height: f32,
+    ) -> Result<ComputedLayoutTree, CoreError> {
+        let _ = (path, page_index, viewport_width, viewport_height);
+        Err(CoreError::NotImplemented("layout feature disabled"))
+    }
+
+    #[cfg(feature = "vector")]
+    fn boolean_op(
+        &self,
+        op: BooleanOpKind,
+        lhs_svg_path: &str,
+        rhs_svg_path: &str,
+    ) -> Result<BooleanPathResult, CoreError> {
+        crate::vector::boolean_svg_paths(op, lhs_svg_path, rhs_svg_path)
+    }
+
+    #[cfg(not(feature = "vector"))]
+    fn boolean_op(
+        &self,
+        op: BooleanOpKind,
+        lhs_svg_path: &str,
+        rhs_svg_path: &str,
+    ) -> Result<BooleanPathResult, CoreError> {
+        let _ = (op, lhs_svg_path, rhs_svg_path);
+        Err(CoreError::NotImplemented("vector feature disabled"))
+    }
+
+    #[cfg(feature = "pdf")]
+    fn export_pdf_bytes(
+        &self,
+        path: &Path,
+        page_index: usize,
+        scale: f32,
+    ) -> Result<Vec<u8>, CoreError> {
+        let doc = self.open_document(path)?;
+        crate::pdf::export_page_pdf_bytes(&doc, page_index, scale)
+    }
+
+    #[cfg(not(feature = "pdf"))]
+    fn export_pdf_bytes(
+        &self,
+        path: &Path,
+        page_index: usize,
+        scale: f32,
+    ) -> Result<Vec<u8>, CoreError> {
+        let _ = (path, page_index, scale);
+        Err(CoreError::NotImplemented("pdf feature disabled"))
+    }
+
+    #[cfg(feature = "render")]
+    fn diff_pixels(
+        &self,
+        before: &Path,
+        after: &Path,
+        page_index: usize,
+        scale: f32,
+        include_diff_png: bool,
+    ) -> Result<PixelDiffReport, CoreError> {
+        let before_doc = self.open_document(before)?;
+        let after_doc = self.open_document(after)?;
+        crate::pixel_diff::diff_rendered_pages(
+            before,
+            after,
+            &before_doc,
+            &after_doc,
+            page_index,
+            scale,
+            include_diff_png,
+        )
+    }
+
+    #[cfg(not(feature = "render"))]
+    fn diff_pixels(
+        &self,
+        before: &Path,
+        after: &Path,
+        page_index: usize,
+        scale: f32,
+        include_diff_png: bool,
+    ) -> Result<PixelDiffReport, CoreError> {
+        let _ = (before, after, page_index, scale, include_diff_png);
+        Err(CoreError::NotImplemented("render feature disabled"))
+    }
+
+    #[cfg(feature = "html-import")]
+    fn import_html_to_fig(
+        &self,
+        html: &str,
+        output_path: &Path,
+        options: &HtmlImportOptions,
+    ) -> Result<HtmlImportReport, CoreError> {
+        crate::html_import::import_html_document(&self.safe_root, html, output_path, options)
+    }
+
+    #[cfg(not(feature = "html-import"))]
+    fn import_html_to_fig(
+        &self,
+        html: &str,
+        output_path: &Path,
+        options: &HtmlImportOptions,
+    ) -> Result<HtmlImportReport, CoreError> {
+        let _ = (html, output_path, options);
+        Err(CoreError::NotImplemented("html-import feature disabled"))
     }
 }
 

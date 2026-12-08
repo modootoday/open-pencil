@@ -8,16 +8,28 @@ publish = false
 
 [features]
 default = []
-render = ["dep:resvg"]
+layout = ["dep:taffy"]
+vector = ["dep:kurbo", "dep:i_overlay"]
+render = ["dep:resvg", "dep:base64"]
+pdf = ["render", "dep:pdf-writer"]
+html-import = ["dep:meari-dom", "dep:meari-html"]
 
 [dependencies]
+base64 = { workspace = true, optional = true }
+i_overlay = { workspace = true, optional = true }
+kurbo = { workspace = true, optional = true }
+meari-dom = { workspace = true, optional = true }
+meari-html = { workspace = true, optional = true }
 miniz_oxide.workspace = true
 open-pencil-fig.workspace = true
 open-pencil-scene-graph.workspace = true
+pdf-writer = { workspace = true, optional = true }
 rawzip.workspace = true
 resvg = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
+taffy = { workspace = true, optional = true }
 thiserror.workspace = true
 
 [lints]

@@ -20,15 +20,16 @@ Version 0.1.0. Target architecture on `modootoday/main` replacing the 67-workspa
 ### 1. Core vs Plugin Split
 
 1. **Rust Core owns performance, binary fidelity, security, and protocols**:
-   - `.fig` / `.jam` / `.deck` archive & Kiwi decoding (`open-pencil-fig = "0.3.0"`) plus schema-driven lossless incremental record patching (`writable: true`).
+   - `.fig` / `.jam` / `.deck` archive & Kiwi decoding (`open-pencil-fig = "0.3.0"`), schema-driven lossless incremental record patching (`writable: true`), pure-Rust scratch `.fig` writer/mutator (`writer/`), converter, and deterministic local op-log (`oplog.rs`).
+   - `.sketch` pure-Rust ZIP+JSON inspector (`rawzip` + `miniz_oxide` + `serde_json`).
    - Variable collections, modes, aliases, formulas, and layer bindings (`open-pencil-scene-graph = "0.2.0"`).
    - Canonical scene IR queries, path selectors, deterministic structural diffing, and `SafeRoot` symlink-safe containment.
-   - Pure-Rust optional `resvg` SVG-to-PNG preview rasterizer (`--features render`), zero Skia C++ or CanvasKit WASM.
-   - Native stdio JSON-RPC 2.0 (and optional loopback Streamable HTTP `--features http` via `tiny_http_dh`) MCP 2025 transport and `clap` CLI binary.
+   - Opt-in Cargo feature modules (`default = []`): `layout` (`taffy` Auto-Layout), `vector` (`kurbo` + `i_overlay` 2D booleans), `render` (`resvg` PNG preview + `diff_pixels`), `pdf` (`pdf-writer` pure-Rust PDF export), `html-import` (headless `meari-dom`/`meari-html`), `http` (`tiny_http_dh` loopback MCP + `/health`), and `studio` (`meari` + `meari-native` React/TSX native desktop shell in `open-pencil-cli`). Zero Skia C++, Node.js, Bun, or CanvasKit WASM.
+   - Native stdio JSON-RPC 2.0 MCP 2025 transport and `clap` CLI binary.
 2. **Lua 5.4 Plugins own extensible rules, analysis, and code/token generation**:
-   - Design lint rules (replacing upstream's 17 hardcoded TypeScript rules).
+   - Design lint rules (19 rules across presets).
    - Design analyzers (`colors`, `typography`, `spacing`, `clusters`, `overlaps`).
-   - Design token and code emitters (`css`, `tailwind`, `dtcg`, `jsx`, `html`, `md`).
+   - Design token, code, interchange, and OOXML slide deck emitters (`css`, `tailwind`, `dtcg`, `jsx`, `html`, `vue`, `react`, `storybook`, `md`, `.drawio`, `.mmd`, `.pptx` via `openpencil.zip_bundle`).
    - Custom CLI subcommands and dynamic MCP tools (`plugin:<plugin>:<tool>`).
 
 ### 2. Four-Crate Dependency Graph (Inner to Outer)

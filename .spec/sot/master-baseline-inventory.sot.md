@@ -164,10 +164,10 @@ All features ported from `master` to `modootoday/main` MUST reference their base
 | 7 | `spec` (`.spec.json`) | Spec bundle + `@open-pencil/comark` | **Lua-Plugin** |
 | 8-10 | `png`, `jpg`, `webp` | `@open-pencil/canvaskit` Skia WASM | **Deferred** (only if headless native Skia/resvg added via ADR) |
 | 11 | `svg` | `core/io/formats/svg` + `@open-pencil/html-engine` | **Lua-Plugin** (export) / **Deferred** (`usvg` native Rust import) |
-| 12 | `pdf` | CanvasKit Skia PDF backend | **Deferred** |
-| 13 | `pptx` | `pptxgenjs` | **Drop-Bloat** / **Deferred** |
+| 12 | `pdf` | CanvasKit Skia PDF backend | **Core-Rust** (`--features pdf`: pure-Rust `resvg` + `pdf-writer`) |
+| 13 | `pptx` | `pptxgenjs` | **Lua-Plugin** (`plugins/pptx/plugin.lua` OOXML emitter via `openpencil.zip_bundle`) |
 | 14 | `jsx` / `tailwind-jsx` | `@open-pencil/design-jsx` + `@open-pencil/dom-css` + `@open-pencil/emit` | **Lua-Plugin** (clean template emitters over `open-pencil-core` node IR) |
-| 15 | `html` / `vue` / `react` / `storybook` | `@open-pencil/dom-css` + `@open-pencil/html-engine` | **Lua-Plugin** (code exporters); HTML->SceneGraph import **Deferred** |
+| 15 | `html` / `vue` / `react` / `storybook` | `@open-pencil/dom-css` + `@open-pencil/html-engine` | **Lua-Plugin** (code exporters) + **Core-Rust** (`--features html-import` headless `meari-dom`/`meari-html` HTML->`.fig` importer) |
 | 16 | `design-tokens` (`css`, `tailwind`, `dtcg`) | `core/io/formats/design-tokens` + `@open-pencil/scene-graph` | **Core-Rust** (`Variables` resolution via `open-pencil-scene-graph`) + **Lua-Plugin** (CSS/Tailwind/DTCG emitters) |
 
 ### 5.2 Upstream Rust Crates (6 workspace crates + 2 Swift packages)
@@ -178,8 +178,8 @@ All features ported from `master` to `modootoday/main` MUST reference their base
 | `packages/scene-graph/crate` (`open-pencil-scene-graph`) | `0.2.0` (crates.io) | Variable collections, modes, aliases, formulas, layer bindings | **Adopt-Crate** (direct crates.io dependency in `open-pencil-core`) |
 | `crates/open-pencil` (`open-pencil`) | `0.3.0` (crates.io) | Umbrella re-export of `fig` + `scene-graph` | **Adopt-Crate** (reference/track via `upstream-sync.yml`) |
 | `packages/fig/model-gen` (`open-pencil-fig-model-gen`) | private | Generates `model.rs` from `fig.kiwi` | Upstream-owned (pulled automatically when `open-pencil-fig` updates) |
-| `packages/html-engine/crate` (`open-pencil-html-engine`) | private WASM | Blitz/Stylo/Parley/Taffy HTML->DOM WASM | **Deferred** (native Rust Blitz can be used directly without WASM if needed later) |
-| `desktop/` (`open_pencil` + Swift `pasteboard`, `sf-symbols`) | `0.18.0` | Tauri v2 desktop binary, webview windows, keychain, updater, menu | **Drop-Bloat** |
+| `packages/html-engine/crate` (`open-pencil-html-engine`) | private WASM | Blitz/Stylo/Parley/Taffy HTML->DOM WASM | **Core-Rust** (`--features html-import`: native `meari-dom`/`meari-html`, zero WASM) |
+| `desktop/` (`open_pencil` + Swift `pasteboard`, `sf-symbols`) | `0.18.0` | Tauri v2 desktop binary, webview windows, keychain, updater, menu | **Drop-Bloat** (Tauri/Swift replaced by opt-in `--features studio` pure-Rust `meari` + `meari-native`) |
 
 ## Why
 

@@ -23,12 +23,22 @@ open-pencil-scene-graph = "0.2.0"
 mlua = { version = "0.12.3", features = ["lua54", "vendored", "serialize"] }
 base64 = "0.23.1"
 clap = { version = "4", features = ["derive"] }
+i_overlay = "9.2.1"
+kurbo = "0.13.1"
+meari = { git = "https://github.com/modootoday/meari", rev = "be3ac723ec283c24dbedd93d94ad297af231eedc" }
+meari-dom = { git = "https://github.com/modootoday/meari", rev = "be3ac723ec283c24dbedd93d94ad297af231eedc", default-features = false, features = ["system-fonts", "svg"] }
+meari-html = { git = "https://github.com/modootoday/meari", rev = "be3ac723ec283c24dbedd93d94ad297af231eedc" }
+meari-native = { git = "https://github.com/modootoday/meari", rev = "be3ac723ec283c24dbedd93d94ad297af231eedc", features = ["window"] }
+meari-paint = { git = "https://github.com/modootoday/meari", rev = "be3ac723ec283c24dbedd93d94ad297af231eedc" }
+meari-platform = { git = "https://github.com/modootoday/meari", rev = "be3ac723ec283c24dbedd93d94ad297af231eedc", features = ["window"] }
 miniz_oxide = "0.9.1"
+pdf-writer = "0.15.0"
 rawzip = "0.5.3"
 resvg = { version = "0.51.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10.9"
+taffy = { version = "0.15", default-features = false, features = ["std", "taffy_tree", "flexbox", "flexbox_balance", "grid", "block_layout", "content_size", "calc", "detailed_layout_info"] }
 thiserror = "2"
 tiny_http_dh = { version = "0.12.4", default-features = false }
 
@@ -47,4 +57,5 @@ redundant_closure_for_method_calls = "warn"
 [profile.release]
 codegen-units = 1
 lto = true
+opt-level = "z"
 strip = true

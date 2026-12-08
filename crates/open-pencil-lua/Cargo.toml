@@ -6,9 +6,20 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[features]
+default = []
+layout = ["open-pencil-core/layout"]
+vector = ["open-pencil-core/vector"]
+render = ["open-pencil-core/render"]
+pdf = ["open-pencil-core/pdf"]
+html-import = ["open-pencil-core/html-import"]
+
 [dependencies]
 open-pencil-core.workspace = true
 mlua.workspace = true
+rawzip.workspace = true
+miniz_oxide.workspace = true
+base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

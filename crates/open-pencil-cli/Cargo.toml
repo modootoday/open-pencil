@@ -13,13 +13,22 @@ path = "src/main.rs"
 [features]
 default = []
 http = ["open-pencil-mcp/http"]
-render = ["open-pencil-core/render", "open-pencil-mcp/render"]
+render = ["open-pencil-core/render", "open-pencil-lua/render", "open-pencil-mcp/render"]
+layout = ["open-pencil-core/layout", "open-pencil-lua/layout", "open-pencil-mcp/layout"]
+vector = ["open-pencil-core/vector", "open-pencil-lua/vector", "open-pencil-mcp/vector"]
+pdf = ["render", "open-pencil-core/pdf", "open-pencil-lua/pdf", "open-pencil-mcp/pdf"]
+html-import = ["open-pencil-core/html-import", "open-pencil-lua/html-import", "open-pencil-mcp/html-import"]
+studio = ["render", "layout", "dep:meari", "dep:meari-native", "dep:meari-platform", "dep:meari-paint"]
 
 [dependencies]
 open-pencil-core.workspace = true
 open-pencil-lua.workspace = true
 open-pencil-mcp.workspace = true
 clap.workspace = true
+meari = { workspace = true, optional = true }
+meari-native = { workspace = true, optional = true }
+meari-paint = { workspace = true, optional = true }
+meari-platform = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

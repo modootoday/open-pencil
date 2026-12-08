@@ -9,7 +9,11 @@ publish = false
 [features]
 default = []
 http = ["dep:tiny_http_dh"]
-render = ["open-pencil-core/render", "dep:base64"]
+layout = ["open-pencil-core/layout", "open-pencil-lua/layout"]
+vector = ["open-pencil-core/vector", "open-pencil-lua/vector"]
+render = ["open-pencil-core/render", "open-pencil-lua/render", "dep:base64"]
+pdf = ["open-pencil-core/pdf", "open-pencil-lua/pdf", "render", "dep:base64"]
+html-import = ["open-pencil-core/html-import", "open-pencil-lua/html-import"]
 
 [dependencies]
 base64 = { workspace = true, optional = true }

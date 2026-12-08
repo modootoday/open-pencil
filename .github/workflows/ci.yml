@@ -82,6 +82,10 @@ jobs:
         shell: bash
         run: cargo fmt --all -- --check
 
+      - name: Run Clippy (--no-default-features)
+        shell: bash
+        run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings
+
       - name: Run Clippy (--all-features)
         shell: bash
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
@@ -89,6 +93,10 @@ jobs:
       - name: Run workspace tests (--no-default-features)
         shell: bash
         run: cargo test --workspace --no-default-features --locked
+
+      - name: Run workspace tests (--features http,render)
+        shell: bash
+        run: cargo test --workspace --features http,render --locked
 
       - name: Run workspace tests (--all-features)
         shell: bash
