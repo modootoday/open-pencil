@@ -434,4 +434,289 @@ mod tests {
         assert!(matches!(escape_err, CoreError::PathOutsideRoot(_)));
         let _ = std::fs::remove_dir_all(&temp_base);
     }
+
+    fn must<T, E: std::fmt::Debug>(res: Result<T, E>) -> T {
+        match res {
+            Ok(val) => val,
+            Err(err) => panic!("unexpected error: {err:?}"),
+        }
+    }
+
+    #[test]
+    fn patches_bounds_corner_radius_stroke_and_auto_layout_losslessly_on_slots_fixture() {
+        let original = fixture_bytes("slots.fig");
+        let orig_doc = must(Document::open(&original));
+        let orig_exp = orig_doc.expand_page(0).unwrap_or_else(|| panic!("page 0"));
+
+        let mut layout_frame_id = None;
+        let mut fallback_node_id = None;
+        for occ in orig_exp.occurrences.keys() {
+            let rec_idx = orig_exp.occurrences[occ].record;
+            let raw_rec = must(orig_doc.record(rec_idx));
+            let guid = open_pencil_fig::index::guid_string(orig_doc.index.records[rec_idx].guid);
+            if raw_rec
+                .stack_mode()
+                .is_some_and(|m| !matches!(m, open_pencil_fig::model::StackMode::None))
+                && layout_frame_id.is_none()
+            {
+                layout_frame_id = Some(guid.clone());
+            }
+            if !matches!(
+                raw_rec.r#type(),
+                Some(
+                    open_pencil_fig::model::NodeType::Canvas
+                        | open_pencil_fig::model::NodeType::Document
+                        | open_pencil_fig::model::NodeType::Instance
+                )
+            ) && raw_rec.size().is_some()
+                && fallback_node_id.is_none()
+            {
+                fallback_node_id = Some(guid);
+            }
+        }
+
+        let target_id = layout_frame_id
+            .or(fallback_node_id)
+            .unwrap_or_else(|| panic!("slots.fig must contain a sized non-canvas node"));
+
+        let ops = vec![
+            PatchOp::SetBounds {
+                node_id: target_id.clone(),
+                x: Some(42.5),
+                y: Some(84.0),
+                width: Some(320.0),
+                height: Some(180.0),
+            },
+            PatchOp::SetCornerRadius {
+                node_id: target_id.clone(),
+                radius: 14.0,
+            },
+            PatchOp::SetStroke {
+                node_id: target_id.clone(),
+                color: must(RgbaColor::from_hex("#aa5500ff")),
+                weight: Some(2.5),
+            },
+            PatchOp::SetAutoLayout {
+                node_id: target_id.clone(),
+                item_spacing: Some(18.0),
+                padding_top: Some(12.0),
+                padding_right: Some(16.0),
+                padding_bottom: Some(20.0),
+                padding_left: Some(24.0),
+            },
+        ];
+
+        let (patched, changes) = must(patch_fig_bytes(&original, &ops));
+        assert_eq!(changes.len(), 4);
+
+        let next_doc = must(Document::open(&patched));
+        assert_eq!(next_doc.index.records.len(), orig_doc.index.records.len());
+
+        let mut untouched_exact_count = 0usize;
+        for (idx, rec) in orig_doc.index.records.iter().enumerate() {
+            let guid = open_pencil_fig::index::guid_string(rec.guid);
+            let next_rec = &next_doc.index.records[open_pencil_fig::index::RecordId::from(idx)];
+            if guid != target_id {
+                assert_eq!(
+                    &orig_doc.message[rec.span.range()],
+                    &next_doc.message[next_rec.span.range()],
+                    "untouched record {guid} bytes must be preserved verbatim"
+                );
+                untouched_exact_count += 1;
+            }
+        }
+        assert!(untouched_exact_count > 0);
+
+        let next_exp = next_doc
+            .expand_page(0)
+            .unwrap_or_else(|| panic!("next page 0"));
+        let next_props = must(next_doc.properties(&next_exp));
+        let mut verified = false;
+        for occ in next_exp.occurrences.keys() {
+            let rec_idx = next_exp.occurrences[occ].record;
+            let guid = open_pencil_fig::index::guid_string(next_doc.index.records[rec_idx].guid);
+            if guid == target_id {
+                let fields = must(next_props.of(occ));
+                let sz = fields.size().unwrap_or_else(|| panic!("size patched"));
+                assert!((sz.x - 320.0).abs() < 1e-4);
+                assert!((sz.y - 180.0).abs() < 1e-4);
+                let tr = fields
+                    .transform()
+                    .unwrap_or_else(|| panic!("transform patched"));
+                assert!((tr.m02 - 42.5).abs() < 1e-4);
+                assert!((tr.m12 - 84.0).abs() < 1e-4);
+                assert_eq!(fields.corner_radius(), Some(14.0));
+                assert_eq!(fields.stroke_weight(), Some(2.5));
+                let strokes = fields
+                    .stroke_paints()
+                    .unwrap_or_else(|| panic!("strokes patched"));
+                assert!(!strokes.is_empty());
+                let sc = strokes[0]
+                    .color
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("stroke color"));
+                assert!((sc.r - (0xaa as f64 / 255.0)).abs() < 1e-3);
+                assert_eq!(fields.stack_spacing(), Some(18.0));
+                assert_eq!(fields.stack_vertical_padding(), Some(12.0));
+                assert_eq!(fields.stack_padding_right(), Some(16.0));
+                assert_eq!(fields.stack_padding_bottom(), Some(20.0));
+                assert_eq!(fields.stack_horizontal_padding(), Some(24.0));
+                verified = true;
+            }
+        }
+        assert!(verified);
+    }
+
+    #[test]
+    fn patches_text_style_and_variable_boolean_losslessly() {
+        let circle = fixture_bytes("circle-text.fig");
+        let doc = must(Document::open(&circle));
+        let exp = doc.expand_page(0).unwrap_or_else(|| panic!("page 0"));
+        let props = must(doc.properties(&exp));
+        let text_id = exp
+            .occurrences
+            .keys()
+            .find_map(|occ| {
+                let fields = must(props.of(occ));
+                fields.text_data().map(|_| {
+                    let rec_idx = exp.occurrences[occ].record;
+                    open_pencil_fig::index::guid_string(doc.index.records[rec_idx].guid)
+                })
+            })
+            .unwrap_or_else(|| panic!("circle-text.fig has text node"));
+
+        let (patched_circle, changes) = must(patch_fig_bytes(
+            &circle,
+            &[PatchOp::SetTextStyle {
+                node_id: text_id.clone(),
+                font_size: Some(28.0),
+                line_height: Some(36.0),
+                letter_spacing: Some(-0.5),
+            }],
+        ));
+        assert_eq!(changes.len(), 1);
+
+        let next_doc = must(Document::open(&patched_circle));
+        let next_exp = next_doc
+            .expand_page(0)
+            .unwrap_or_else(|| panic!("next page 0"));
+        let next_props = must(next_doc.properties(&next_exp));
+        let mut checked_text = false;
+        for occ in next_exp.occurrences.keys() {
+            let rec_idx = next_exp.occurrences[occ].record;
+            let guid = open_pencil_fig::index::guid_string(next_doc.index.records[rec_idx].guid);
+            if guid == text_id {
+                let fields = must(next_props.of(occ));
+                assert_eq!(fields.font_size(), Some(28.0));
+                assert_eq!(fields.line_height().map(|n| n.value), Some(36.0));
+                assert_eq!(fields.letter_spacing().map(|n| n.value), Some(-0.5));
+                checked_text = true;
+            }
+        }
+        assert!(checked_text);
+
+        // Patch a variable record with SetVariableBoolean against variable-override-precedence.fig.
+        let vars_bytes = fixture_bytes("variable-override-precedence.fig");
+        let vars_doc = must(Document::open(&vars_bytes));
+        let (vars, _) = must(open_pencil_scene_graph::Variables::read(&vars_doc));
+        let target_var = vars
+            .variables()
+            .find(|v| v.ty == open_pencil_scene_graph::variables::VariableType::Boolean)
+            .or_else(|| vars.variables().next())
+            .unwrap_or_else(|| panic!("variable fixture has variables"));
+
+        let (patched_vars, var_changes) = must(patch_fig_bytes(
+            &vars_bytes,
+            &[PatchOp::SetVariableBoolean {
+                node_id: target_var.id.clone(),
+                value: true,
+            }],
+        ));
+        assert_eq!(var_changes.len(), 1);
+        let reopened_vars_doc = must(Document::open(&patched_vars));
+        let (reopened_vars, _) = must(open_pencil_scene_graph::Variables::read(&reopened_vars_doc));
+        let patched_var = reopened_vars
+            .variable(&target_var.id)
+            .unwrap_or_else(|| panic!("patched variable remains readable"));
+        let mode_id = reopened_vars.default_mode(&patched_var.collection_id);
+        assert_eq!(
+            reopened_vars.value_in_mode(patched_var, mode_id),
+            Some(&open_pencil_scene_graph::variables::Value::Literal(
+                open_pencil_scene_graph::variables::Literal::Boolean(true)
+            ))
+        );
+    }
+
+    #[test]
+    fn rejects_invalid_patch_values_and_missing_schema_fields() {
+        let original = fixture_bytes("circle-text.fig");
+        let doc = must(Document::open(&original));
+        let exp = doc.expand_page(0).unwrap_or_else(|| panic!("page 0"));
+        let some_id = open_pencil_fig::index::guid_string(
+            doc.index.records[exp.occurrences[open_pencil_fig::expand::OccurrenceId(0)].record]
+                .guid,
+        );
+
+        let neg_radius = patch_fig_bytes(
+            &original,
+            &[PatchOp::SetCornerRadius {
+                node_id: some_id.clone(),
+                radius: -1.0,
+            }],
+        )
+        .unwrap_err();
+        assert!(matches!(neg_radius, CoreError::InvalidPatch(_)));
+
+        let empty_bounds = patch_fig_bytes(
+            &original,
+            &[PatchOp::SetBounds {
+                node_id: some_id.clone(),
+                x: None,
+                y: None,
+                width: None,
+                height: None,
+            }],
+        )
+        .unwrap_err();
+        assert!(matches!(empty_bounds, CoreError::InvalidPatch(_)));
+
+        let zero_font = patch_fig_bytes(
+            &original,
+            &[PatchOp::SetTextStyle {
+                node_id: some_id,
+                font_size: Some(0.0),
+                line_height: None,
+                letter_spacing: None,
+            }],
+        )
+        .unwrap_err();
+        assert!(matches!(zero_font, CoreError::InvalidPatch(_)));
+
+        // Minimal schema lacking optional fields returns CoreError::InvalidPatch cleanly.
+        let minimal_schema = build_minimal_schema_without_optional_fields();
+        // One NodeChange record with guid (1, 1): field 1 (NodeChanges) count 1, field 1 (guid) 1, 1, end 0, end 0.
+        let minimal_msg = [1u8, 1, 1, 1, 1, 0, 0];
+        let schema = must(Schema::parse(&minimal_schema));
+        let missing_err = scanner::apply_ops_to_message(
+            &schema,
+            &minimal_msg,
+            &[PatchOp::SetCornerRadius {
+                node_id: "1:1".to_owned(),
+                radius: 8.0,
+            }],
+        )
+        .unwrap_err();
+        assert!(matches!(missing_err, CoreError::InvalidPatch(_)));
+    }
+
+    fn build_minimal_schema_without_optional_fields() -> Vec<u8> {
+        // 3 definitions: GUID (struct), NodeChange (message), Message (message)
+        vec![
+            3, b'G', b'U', b'I', b'D', 0, 1, 2, b's', b'e', b's', b's', b'i', b'o', b'n', b'I',
+            b'D', 0, 7, 0, 1, b'l', b'o', b'c', b'a', b'l', b'I', b'D', 0, 7, 0, 2, b'N', b'o',
+            b'd', b'e', b'C', b'h', b'a', b'n', b'g', b'e', 0, 2, 1, b'g', b'u', b'i', b'd', 0, 0,
+            0, 1, b'M', b'e', b's', b's', b'a', b'g', b'e', 0, 2, 1, b'n', b'o', b'd', b'e', b'C',
+            b'h', b'a', b'n', b'g', b'e', b's', 0, 2, 1, 1,
+        ]
+    }
 }

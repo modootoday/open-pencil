@@ -9,12 +9,12 @@
     {
       "name": "drawio",
       "path": "plugins/drawio/plugin.lua",
-      "sha256": "47650ff23a2380e8e4815061ede0a1ce0545f6b8fb0535018adbcc174cfdccf0"
+      "sha256": "e90c0a4f04f514124fae4ac87dc863061a60753ec7e6e6b4d124aff3a9fa0de0"
     },
     {
       "name": "export",
       "path": "plugins/export/plugin.lua",
-      "sha256": "463fe149a9cda8ff5dd26afa8823028ebbcb0119e50666b82819971962c79942"
+      "sha256": "002aada90faa3a8e565c526f7b16b122b9d3eccaf080eaf7bf785327eaf53e2e"
     },
     {
       "name": "hello",
@@ -24,12 +24,12 @@
     {
       "name": "lint",
       "path": "plugins/lint/plugin.lua",
-      "sha256": "45218d2f78b990e9946743841c0f07e3918a58264ed092ff40038328f3b2974d"
+      "sha256": "74db67031c6234383db33c6b7c15b7f3e4d2d552990c5a426d093018644c91ad"
     },
     {
       "name": "mermaid",
       "path": "plugins/mermaid/plugin.lua",
-      "sha256": "43f4fe0f4c98d67a2f80f7a332bb8b8ec3e1f318afeb1c135d62b316e226d868"
+      "sha256": "ce01a8c66aa245d944021be3f1efb1e0c1f2020207411847b10f744e8371bd85"
     },
     {
       "name": "pen",

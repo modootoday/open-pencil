@@ -319,13 +319,22 @@ pub struct SketchDocumentSummary {
 
 #[must_use]
 pub fn supported_formats() -> Vec<FormatInfo> {
-    vec![FormatInfo {
-        id: "fig".to_owned(),
-        extensions: vec![".fig".to_owned(), ".jam".to_owned(), ".deck".to_owned()],
-        readable: true,
-        writable: true,
-        notes: "Native Kiwi + Zstd/Deflate .fig inspection and incremental patching via open-pencil-fig".to_owned(),
-    }]
+    vec![
+        FormatInfo {
+            id: "fig".to_owned(),
+            extensions: vec![".fig".to_owned(), ".jam".to_owned(), ".deck".to_owned()],
+            readable: true,
+            writable: true,
+            notes: "Native Kiwi + Zstd/Deflate .fig inspection and incremental patching via open-pencil-fig".to_owned(),
+        },
+        FormatInfo {
+            id: "sketch".to_owned(),
+            extensions: vec![".sketch".to_owned()],
+            readable: true,
+            writable: false,
+            notes: "Pure-Rust ZIP + JSON inspection for .sketch documents (pages, symbols, text styles, colors)".to_owned(),
+        },
+    ]
 }
 
 pub trait DocumentEngine: Send + Sync {
@@ -462,8 +471,11 @@ mod tests {
     #[test]
     fn formats_includes_fig() {
         let formats = supported_formats();
-        assert_eq!(formats.len(), 1);
+        assert_eq!(formats.len(), 2);
         assert_eq!(formats[0].id, "fig");
         assert!(formats[0].readable);
+        assert_eq!(formats[1].id, "sketch");
+        assert!(formats[1].readable);
+        assert!(!formats[1].writable);
     }
 }

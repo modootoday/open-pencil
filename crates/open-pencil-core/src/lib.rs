@@ -6,6 +6,7 @@ pub mod patch;
 pub mod render;
 pub mod safe_root;
 mod semantic;
+pub mod sketch;
 
 pub use contract::{
     AutoLayoutSummary, ComponentSummary, CoreError, DiffEntry, DiffReport, DocumentEngine,

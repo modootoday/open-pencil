@@ -102,4 +102,33 @@ mod tests {
             .unwrap();
         assert_eq!(out["plugin"], "hello");
     }
+
+    #[test]
+    fn mock_plugin_host_reports_metadata_and_errors() {
+        let host = MockPluginHost;
+        assert_eq!(host.list_plugins().len(), 1);
+        assert_eq!(host.list_mcp_tools().len(), 1);
+        assert!(host.list_prompts().is_empty());
+
+        assert!(matches!(
+            host.run_command("missing", "summary", json!({})),
+            Err(PluginError::PluginNotFound(_))
+        ));
+        assert!(matches!(
+            host.run_command("hello", "unknown", json!({})),
+            Err(PluginError::CommandNotFound { .. })
+        ));
+        assert!(matches!(
+            host.call_mcp_tool("plugin:hello:missing", json!({})),
+            Err(PluginError::ToolNotFound(_))
+        ));
+        assert!(matches!(
+            host.get_prompt("plugin:hello:none", json!({})),
+            Err(PluginError::PromptNotFound(_))
+        ));
+        assert!(matches!(
+            host.eval_script("return 1", json!({})),
+            Err(PluginError::NotImplemented(_))
+        ));
+    }
 }

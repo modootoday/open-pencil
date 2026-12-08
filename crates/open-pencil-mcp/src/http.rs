@@ -107,7 +107,7 @@ impl Drop for HttpServerHandle {
     }
 }
 
-/// Starts a background synchronous Streamable HTTP server for `POST /mcp`.
+/// Starts a background synchronous Streamable HTTP server for `GET /health` and `POST /mcp`.
 pub fn start_http_server<D: DocumentEngine + 'static, P: PluginHostApi + 'static>(
     mcp: Arc<McpServer<D, P>>,
     config: HttpServerConfig,
@@ -168,6 +168,26 @@ fn handle_single_request<D: DocumentEngine, P: PluginHostApi>(
     tokens: &[ScopedToken],
 ) {
     let url = req.url().split('?').next().unwrap_or("").to_owned();
+    if url == "/health" {
+        if req.method() != &Method::Get {
+            let _ = req.respond(json_error_response(
+                405,
+                "method not allowed (use GET /health)",
+            ));
+            return;
+        }
+        let body = json!({
+            "status": "ok",
+            "version": env!("CARGO_PKG_VERSION"),
+        })
+        .to_string();
+        let mut resp = Response::from_string(body).with_status_code(StatusCode(200));
+        if let Ok(header) = Header::from_bytes("Content-Type", "application/json") {
+            resp = resp.with_header(header);
+        }
+        let _ = req.respond(resp);
+        return;
+    }
     if url != "/mcp" {
         let _ = req.respond(json_error_response(404, "not found"));
         return;

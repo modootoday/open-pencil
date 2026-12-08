@@ -202,15 +202,74 @@ const OPENPENCIL_LUA_META_TEMPLATE: &str = r#"---@meta
 ---@field removed NodeSummary[]
 ---@field changed NodePropertyDiff[]
 
+--- Comprehensive context report for a node including detail, ancestors, and children.
+---@class NodeDescribe
+---@field page_index integer
+---@field node NodeDetail
+---@field ancestors NodeSummary[]
+---@field children NodeSummary[]
+
+--- Summary of a single layer inside a `.sketch` page.
+---@class SketchLayerSummary
+---@field id string
+---@field name string
+---@field kind string
+---@field depth integer
+---@field bounds? NodeBounds
+---@field is_symbol_master boolean
+
+--- Summary of a page parsed from a `.sketch` ZIP archive.
+---@class SketchPageSummary
+---@field id string
+---@field name string
+---@field layer_count integer
+---@field layers SketchLayerSummary[]
+
+--- Summary of a shared text style inside a `.sketch` document.
+---@class SketchTextStyleSummary
+---@field id string
+---@field name string
+---@field font_family? string
+---@field font_size? number
+
+--- Summary of a named color asset inside a `.sketch` document.
+---@class SketchColorSummary
+---@field name string
+---@field color RgbaColor
+
+--- High-level inspection report for a `.sketch` ZIP + JSON document.
+---@class SketchDocumentSummary
+---@field path string
+---@field app_version? string
+---@field page_count integer
+---@field symbol_count integer
+---@field pages SketchPageSummary[]
+---@field text_styles SketchTextStyleSummary[]
+---@field colors SketchColorSummary[]
+
 ---@class PatchOp
----@field op "rename_node"|"set_text"|"set_visible"|"set_opacity"|"set_solid_fill"|"set_variable_string"|"set_variable_float"|"set_variable_color"
+---@field op "rename_node"|"set_text"|"set_visible"|"set_opacity"|"set_solid_fill"|"set_variable_string"|"set_variable_float"|"set_variable_color"|"set_bounds"|"set_corner_radius"|"set_stroke"|"set_auto_layout"|"set_text_style"|"set_variable_boolean"
 ---@field node_id string
 ---@field name? string
 ---@field characters? string
 ---@field visible? boolean
 ---@field opacity? number
 ---@field color? RgbaColor
----@field value? string|number
+---@field value? string|number|boolean
+---@field x? number
+---@field y? number
+---@field width? number
+---@field height? number
+---@field radius? number
+---@field weight? number
+---@field item_spacing? number
+---@field padding_top? number
+---@field padding_right? number
+---@field padding_bottom? number
+---@field padding_left? number
+---@field font_size? number
+---@field line_height? number
+---@field letter_spacing? number
 
 ---@class PatchOptions
 ---@field output? string
@@ -344,6 +403,28 @@ function openpencil_doc.diff_nodes(before, after, page) end
 ---@return string
 function openpencil_doc.read_text(target) end
 
+--- List ancestor nodes from the root page down to the parent of a target node.
+--- Requires capability: `"doc:read"`
+---@param target DocRef
+---@param page? integer
+---@param node_id string
+---@return NodeSummary[]
+function openpencil_doc.ancestors(target, page, node_id) end
+
+--- Inspect comprehensive node context including detail, ancestors, and direct children.
+--- Requires capability: `"doc:read"`
+---@param target DocRef
+---@param page? integer
+---@param node_id string
+---@return NodeDescribe
+function openpencil_doc.describe(target, page, node_id) end
+
+--- Inspect a `.sketch` ZIP + JSON document inside SafeRoot.
+--- Requires capability: `"doc:read"`
+---@param target DocRef
+---@return SketchDocumentSummary
+function openpencil_doc.sketch_inspect(target) end
+
 --- Requires capability: `"doc:patch"`
 ---@param target DocRef
 ---@param ops PatchOp[]
@@ -463,6 +544,28 @@ function openpencil.diff_nodes(before, after, page) end
 ---@param target DocRef
 ---@return string
 function openpencil.read_text(target) end
+
+--- List ancestor nodes from the root page down to the parent of a target node.
+--- Requires capability: `"doc:read"`
+---@param target DocRef
+---@param page? integer
+---@param node_id string
+---@return NodeSummary[]
+function openpencil.ancestors(target, page, node_id) end
+
+--- Inspect comprehensive node context including detail, ancestors, and direct children.
+--- Requires capability: `"doc:read"`
+---@param target DocRef
+---@param page? integer
+---@param node_id string
+---@return NodeDescribe
+function openpencil.describe(target, page, node_id) end
+
+--- Inspect a `.sketch` ZIP + JSON document inside SafeRoot.
+--- Requires capability: `"doc:read"`
+---@param target DocRef
+---@return SketchDocumentSummary
+function openpencil.sketch_inspect(target) end
 
 --- Requires capability: `"doc:patch"`
 ---@param target DocRef

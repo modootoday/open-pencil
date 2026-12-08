@@ -457,6 +457,94 @@ fn require_capability(granted: bool, cap_name: &str) -> mlua::Result<()> {
     }
 }
 
+fn validate_node_id(node_id: &str, op_name: &str) -> mlua::Result<()> {
+    if node_id.trim().is_empty() {
+        return Err(mlua::Error::RuntimeError(format!(
+            "{op_name}: `node_id` must not be empty"
+        )));
+    }
+    Ok(())
+}
+
+fn parse_patch_ops(lua: &Lua, ops_val: Value) -> mlua::Result<Vec<PatchOp>> {
+    if !matches!(ops_val, Value::Table(_)) {
+        return Err(mlua::Error::FromLuaConversionError {
+            from: ops_val.type_name(),
+            to: "PatchOp[]".to_owned(),
+            message: Some(
+                "openpencil.patch `ops` must be a non-empty array of PatchOp tables".to_owned(),
+            ),
+        });
+    }
+    let ops: Vec<PatchOp> = lua.from_value(ops_val).map_err(|err| {
+        mlua::Error::RuntimeError(format!("openpencil.patch invalid PatchOp entry: {err}"))
+    })?;
+    if ops.is_empty() {
+        return Err(mlua::Error::external(CoreError::InvalidPatch(
+            "openpencil.patch requires at least one PatchOp".to_owned(),
+        )));
+    }
+    for (idx, op) in ops.iter().enumerate() {
+        if op.node_id().trim().is_empty() {
+            return Err(mlua::Error::external(CoreError::InvalidPatch(format!(
+                "openpencil.patch ops[{}] `node_id` must not be empty",
+                idx + 1
+            ))));
+        }
+    }
+    Ok(ops)
+}
+
+fn parse_patch_options(
+    root: &SafeRoot,
+    opts_val: Option<Table>,
+) -> mlua::Result<(Option<PathBuf>, bool)> {
+    let mut output_path: Option<PathBuf> = None;
+    let mut dry_run = true;
+    if let Some(opts) = opts_val {
+        if let Some(raw_out) = opts.get::<Option<String>>("output")? {
+            if raw_out.trim().is_empty() {
+                return Err(mlua::Error::external(CoreError::InvalidPatch(
+                    "openpencil.patch `output` path must not be empty".to_owned(),
+                )));
+            }
+            output_path = Some(
+                root.resolve(PathBuf::from(raw_out).as_path())
+                    .map_err(mlua::Error::external)?,
+            );
+        }
+        if let Some(flag) = opts.get::<Option<bool>>("dry_run")? {
+            dry_run = flag;
+        }
+    }
+    Ok((output_path, dry_run))
+}
+
+fn make_node_read_handler<R, F>(
+    lua: &Lua,
+    engine: &Arc<dyn DocumentEngine>,
+    safe_root: &SafeRoot,
+    can_read: bool,
+    op_name: &'static str,
+    op_fn: F,
+) -> Result<Function, PluginError>
+where
+    R: serde::Serialize,
+    F: Fn(&dyn DocumentEngine, &Path, usize, &str) -> Result<R, CoreError> + Send + Sync + 'static,
+{
+    let eng = Arc::clone(engine);
+    let root = safe_root.clone();
+    lua.create_function(
+        move |lua, (target, page, id): (Value, Option<usize>, String)| {
+            require_capability(can_read, "doc:read")?;
+            validate_node_id(&id, op_name)?;
+            let resolved = resolve_target(&root, target)?;
+            serialize_result(lua, op_fn(eng.as_ref(), &resolved, page.unwrap_or(0), &id))
+        },
+    )
+    .map_err(map_lua_error)
+}
+
 fn make_doc_read_handler<A, R, F>(
     lua: &Lua,
     engine: &Arc<dyn DocumentEngine>,
@@ -585,6 +673,26 @@ fn register_openpencil_bridge(
         make_doc_read_handler(lua, engine, safe_root, can_read, |eng, path, (): ()| {
             eng.read_design_text(path)
         })?;
+    let ancestors_fn = make_node_read_handler(
+        lua,
+        engine,
+        safe_root,
+        can_read,
+        "ancestors",
+        |eng, path, page, id| eng.ancestors(path, page, id),
+    )?;
+    let describe_fn = make_node_read_handler(
+        lua,
+        engine,
+        safe_root,
+        can_read,
+        "describe",
+        |eng, path, page, id| eng.describe(path, page, id),
+    )?;
+    let sketch_inspect_fn =
+        make_doc_read_handler(lua, engine, safe_root, can_read, |eng, path, (): ()| {
+            eng.sketch_inspect(path)
+        })?;
 
     let eng = Arc::clone(engine);
     let root = safe_root.clone();
@@ -609,20 +717,8 @@ fn register_openpencil_bridge(
             move |lua, (target, ops_val, opts_val): (Value, Value, Option<Table>)| {
                 require_capability(can_patch, "doc:patch")?;
                 let resolved_in = resolve_target(&root, target)?;
-                let ops: Vec<PatchOp> = lua.from_value(ops_val)?;
-                let mut output_path: Option<PathBuf> = None;
-                let mut dry_run = true;
-                if let Some(opts) = opts_val {
-                    if let Some(raw_out) = opts.get::<Option<String>>("output")? {
-                        output_path = Some(
-                            root.resolve(PathBuf::from(raw_out).as_path())
-                                .map_err(mlua::Error::external)?,
-                        );
-                    }
-                    if let Some(flag) = opts.get::<Option<bool>>("dry_run")? {
-                        dry_run = flag;
-                    }
-                }
+                let ops = parse_patch_ops(lua, ops_val)?;
+                let (output_path, dry_run) = parse_patch_options(&root, opts_val)?;
                 serialize_result(
                     lua,
                     eng.patch_file(&resolved_in, output_path.as_deref(), &ops, dry_run),
@@ -650,6 +746,9 @@ fn register_openpencil_bridge(
             ("specs", specs_fn),
             ("diff_nodes", diff_nodes_fn),
             ("read_text", read_text_fn),
+            ("ancestors", ancestors_fn),
+            ("describe", describe_fn),
+            ("sketch_inspect", sketch_inspect_fn),
             ("patch", patch_fn),
         ],
     )?;

@@ -13,9 +13,9 @@ use serde::Serialize;
 
 use crate::contract::{
     AutoLayoutSummary, ComponentSummary, CoreError, FontSummary, LayerBindingSummary, NodeBounds,
-    NodeDetail, NodeDiffReport, NodePropertyDiff, NodeSummary, PageTree, PaintSummary,
-    ResolvedCollectionSummary, ResolvedLiteral, ResolvedVariableEntry, ResolvedVariablesReport,
-    SpecSummary, TextStyleSummary, VariableModeSummary,
+    NodeDescribe, NodeDetail, NodeDiffReport, NodePropertyDiff, NodeSummary, PageTree,
+    PaintSummary, ResolvedCollectionSummary, ResolvedLiteral, ResolvedVariableEntry,
+    ResolvedVariablesReport, SpecSummary, TextStyleSummary, VariableModeSummary,
 };
 use crate::fig_engine::{
     enum_name, get_occurrence, map_read_error, node_kind, target_pages, variable_type_name,
@@ -121,22 +121,106 @@ pub(crate) fn expand_page_nodes(
     })
 }
 
-pub(crate) fn extract_node_detail(
-    doc: &Document,
+fn locate_page_occurrence<'a>(
+    doc: &'a Document,
     page_index: usize,
     node_id: &str,
-) -> Result<NodeDetail, CoreError> {
+) -> Result<(Expansion<'a>, ExpandedNode), CoreError> {
     let page_count = doc.index.pages.len();
     let expansion = doc.expand_page(page_index).ok_or(CoreError::InvalidPage {
         index: page_index,
         page_count,
     })?;
-    let props = doc.properties(&expansion)?;
-    let occurrences = collect_page_occurrences(doc, &expansion, None, false);
-    let target = occurrences
+    let target = collect_page_occurrences(doc, &expansion, None, false)
         .into_iter()
         .find(|entry| entry.id == node_id)
         .ok_or_else(|| CoreError::NotFound(node_id.to_owned()))?;
+    Ok((expansion, target))
+}
+
+fn occurrence_summary(
+    doc: &Document,
+    expansion: &Expansion<'_>,
+    props: &Properties<'_>,
+    occ_id: OccurrenceId,
+    depth: usize,
+) -> Result<NodeSummary, CoreError> {
+    let occ = get_occurrence(expansion, occ_id)
+        .ok_or_else(|| CoreError::NotFound(format!("occurrence {}", occ_id.0)))?;
+    let mut child_count = 0usize;
+    let mut child_id = occ.first_child;
+    while let Some(child_occ) = get_occurrence(expansion, child_id) {
+        child_count += 1;
+        child_id = child_occ.next_sibling;
+    }
+    let guid = doc
+        .index
+        .records
+        .get(occ.record)
+        .map_or(NO_GUID, |record| record.guid);
+    let fields = props.of(occ_id)?;
+    Ok(NodeSummary {
+        id: guid_string(guid),
+        name: fields.name().cloned().unwrap_or_default(),
+        kind: node_kind(&fields),
+        depth,
+        child_count,
+    })
+}
+
+fn collect_ancestors(
+    doc: &Document,
+    expansion: &Expansion<'_>,
+    props: &Properties<'_>,
+    target_occ: OccurrenceId,
+) -> Result<Vec<NodeSummary>, CoreError> {
+    let mut chain = Vec::new();
+    let mut cursor = get_occurrence(expansion, target_occ).map_or(OccurrenceId::NONE, |o| o.parent);
+    while let Some(parent_occ) = get_occurrence(expansion, cursor) {
+        chain.push(cursor);
+        cursor = parent_occ.parent;
+    }
+    chain.reverse();
+
+    let mut ancestors = Vec::with_capacity(chain.len());
+    for (depth, occ_id) in chain.into_iter().enumerate() {
+        ancestors.push(occurrence_summary(doc, expansion, props, occ_id, depth)?);
+    }
+    Ok(ancestors)
+}
+
+fn collect_children(
+    doc: &Document,
+    expansion: &Expansion<'_>,
+    props: &Properties<'_>,
+    target_occ: OccurrenceId,
+    target_depth: usize,
+) -> Result<Vec<NodeSummary>, CoreError> {
+    let Some(occ) = get_occurrence(expansion, target_occ) else {
+        return Ok(Vec::new());
+    };
+    let mut children = Vec::new();
+    let mut child_id = occ.first_child;
+    while let Some(child_occ) = get_occurrence(expansion, child_id) {
+        children.push(occurrence_summary(
+            doc,
+            expansion,
+            props,
+            child_id,
+            target_depth + 1,
+        )?);
+        child_id = child_occ.next_sibling;
+    }
+    Ok(children)
+}
+
+pub(crate) fn extract_node_detail(
+    doc: &Document,
+    page_index: usize,
+    node_id: &str,
+) -> Result<NodeDetail, CoreError> {
+    let (expansion, target) = locate_page_occurrence(doc, page_index, node_id)?;
+    let props = doc.properties(&expansion)?;
     let fields = props.of(target.occ_id)?;
     Ok(build_node_detail(
         target.id,
@@ -144,6 +228,35 @@ pub(crate) fn extract_node_detail(
         target.child_count,
         &fields,
     ))
+}
+
+pub(crate) fn extract_node_ancestors(
+    doc: &Document,
+    page_index: usize,
+    node_id: &str,
+) -> Result<Vec<NodeSummary>, CoreError> {
+    let (expansion, target) = locate_page_occurrence(doc, page_index, node_id)?;
+    let props = doc.properties(&expansion)?;
+    collect_ancestors(doc, &expansion, &props, target.occ_id)
+}
+
+pub(crate) fn extract_node_describe(
+    doc: &Document,
+    page_index: usize,
+    node_id: &str,
+) -> Result<NodeDescribe, CoreError> {
+    let (expansion, target) = locate_page_occurrence(doc, page_index, node_id)?;
+    let props = doc.properties(&expansion)?;
+    let fields = props.of(target.occ_id)?;
+    let node = build_node_detail(target.id, target.depth, target.child_count, &fields);
+    let ancestors = collect_ancestors(doc, &expansion, &props, target.occ_id)?;
+    let children = collect_children(doc, &expansion, &props, target.occ_id, target.depth)?;
+    Ok(NodeDescribe {
+        page_index,
+        node,
+        ancestors,
+        children,
+    })
 }
 
 pub(crate) fn extract_page_details(
@@ -1100,6 +1213,62 @@ mod tests {
         assert!(engine.read_design_text(Path::new("huge.txt")).is_err());
         assert!(matches!(
             engine.read_design_text(Path::new("../outside/leak.txt")),
+            Err(CoreError::PathOutsideRoot(_))
+        ));
+    }
+
+    #[test]
+    fn resolves_node_ancestors_and_describe_with_safe_root() {
+        let engine = FigDocumentEngine::new(must(SafeRoot::new(&workspace_root())));
+        let slots = Path::new("verify/fixtures/slots.fig");
+        let tree = must(engine.tree(slots, 0, None));
+
+        // Root page node has no ancestors and its children match depth 1 nodes.
+        let root_node = &tree.nodes[0];
+        assert!(must(engine.ancestors(slots, 0, &root_node.id)).is_empty());
+        let root_desc = must(engine.describe(slots, 0, &root_node.id));
+        assert_eq!(root_desc.page_index, 0);
+        assert_eq!(root_desc.node.id, root_node.id);
+        assert!(root_desc.ancestors.is_empty());
+        assert_eq!(root_desc.children.len(), root_node.child_count);
+
+        // A deep node (depth >= 2) has ordered root-to-parent ancestors.
+        let deep = tree
+            .nodes
+            .iter()
+            .find(|n| n.depth >= 2)
+            .expect("slots.fig has depth >= 2 node");
+        let ancestors = must(engine.ancestors(slots, 0, &deep.id));
+        assert_eq!(ancestors.len(), deep.depth);
+        for (expected_depth, anc) in ancestors.iter().enumerate() {
+            assert_eq!(anc.depth, expected_depth);
+        }
+        assert_eq!(ancestors[0].id, root_node.id);
+
+        let desc = must(engine.describe(slots, 0, &deep.id));
+        assert_eq!(desc.node.id, deep.id);
+        assert_eq!(desc.ancestors, ancestors);
+        assert_eq!(desc.children.len(), deep.child_count);
+        assert!(
+            desc.children
+                .iter()
+                .all(|child| child.depth == deep.depth + 1)
+        );
+
+        assert!(matches!(
+            engine.ancestors(slots, 0, "9999:9999"),
+            Err(CoreError::NotFound(_))
+        ));
+        assert!(matches!(
+            engine.describe(slots, 999, &deep.id),
+            Err(CoreError::InvalidPage { .. })
+        ));
+        assert!(matches!(
+            engine.ancestors(Path::new("../../outside.fig"), 0, &deep.id),
+            Err(CoreError::PathOutsideRoot(_))
+        ));
+        assert!(matches!(
+            engine.describe(Path::new("../../outside.fig"), 0, &deep.id),
             Err(CoreError::PathOutsideRoot(_))
         ));
     }

@@ -1,3 +1,11 @@
+local VALID_DIRECTIONS = {
+  TD = true,
+  TB = true,
+  LR = true,
+  RL = true,
+  BT = true,
+}
+
 local function is_blank(text)
   return type(text) ~= "string" or string.match(text, "^%s*$") ~= nil
 end
@@ -9,6 +17,14 @@ local function trim(text)
   local s = string.gsub(text, "^%s+", "")
   s = string.gsub(s, "%s+$", "")
   return s
+end
+
+local function parse_non_negative_int(value, field_name)
+  local num = tonumber(value)
+  if num == nil or num < 0 or math.floor(num) ~= num then
+    error(string.format("%s must be a non-negative integer", field_name))
+  end
+  return num
 end
 
 local function strip_quotes(text)
@@ -383,15 +399,117 @@ local function run_inspect(input)
   return parsed
 end
 
+local function sanitize_mermaid_id(raw_id, idx, used_ids)
+  local base = string.gsub(tostring(raw_id or ""), "[^%w_%-]", "_")
+  base = string.gsub(base, "^_+", "")
+  if base == "" or not string.match(base, "^[A-Za-z]") then
+    base = "n_" .. (base ~= "" and base or tostring(idx))
+  end
+  local candidate = base
+  local suffix = 1
+  while used_ids[candidate] do
+    suffix = suffix + 1
+    candidate = string.format("%s_%d", base, suffix)
+  end
+  used_ids[candidate] = true
+  return candidate
+end
+
+local function escape_mermaid_label(text)
+  local s = tostring(text or "")
+  s = string.gsub(s, "[\r\n]+", " ")
+  s = string.gsub(s, '"', "'")
+  s = string.gsub(s, "%[", "(")
+  s = string.gsub(s, "%]", ")")
+  s = string.gsub(s, "{", "(")
+  s = string.gsub(s, "}", ")")
+  return trim(s)
+end
+
+local function format_mermaid_node(mid, kind, label)
+  local safe_label = escape_mermaid_label(string.format("%s: %s", kind, label ~= "" and label or "(unnamed)"))
+  if kind == "ELLIPSE" then
+    return string.format('%s(("%s"))', mid, safe_label)
+  elseif kind == "COMPONENT" or kind == "SYMBOL" or kind == "INSTANCE" or kind == "STATE_GROUP" then
+    return string.format('%s{{"%s"}}', mid, safe_label)
+  elseif kind == "FRAME" or kind == "SECTION" or kind == "CANVAS" then
+    return string.format('%s(["%s"])', mid, safe_label)
+  end
+  return string.format('%s["%s"]', mid, safe_label)
+end
+
+local function run_export(input)
+  local params = input or {}
+  local file = params.file
+  if type(file) ~= "string" or is_blank(file) then
+    error("missing required parameter: file")
+  end
+  local page = params.page ~= nil and parse_non_negative_int(params.page, "page") or 0
+  local direction = string.upper(tostring(params.direction or "TD"))
+  if not VALID_DIRECTIONS[direction] then
+    error(string.format("unsupported mermaid direction: %s (expected TD, TB, LR, RL, or BT)", direction))
+  end
+
+  openpencil.info(file)
+  local tree = openpencil.tree(file, page, nil)
+  local page_index = tree.page_index or page
+  local page_name = (type(tree.page_name) == "string" and tree.page_name ~= "")
+    and tree.page_name
+    or ("Page " .. tostring(page_index))
+  local nodes = tree.nodes or {}
+
+  local lines = {
+    string.format("flowchart %s", direction),
+  }
+  local stack = {}
+  local used_ids = {}
+  local edge_count = 0
+
+  for idx, node in ipairs(nodes) do
+    local depth = node.depth or 0
+    local kind = string.upper(tostring(node.kind or "LAYER"))
+    local mid = sanitize_mermaid_id(node.id, idx, used_ids)
+    while #stack > 0 and stack[#stack].depth >= depth do
+      table.remove(stack)
+    end
+
+    table.insert(lines, "  " .. format_mermaid_node(mid, kind, node.name or ""))
+    if #stack > 0 then
+      table.insert(lines, string.format("  %s --> %s", stack[#stack].mid, mid))
+      edge_count = edge_count + 1
+    end
+    table.insert(stack, { depth = depth, mid = mid })
+  end
+
+  return {
+    file = file,
+    page_index = page_index,
+    page_name = page_name,
+    format = "mermaid",
+    diagram_type = "flowchart",
+    direction = direction,
+    node_count = #nodes,
+    edge_count = edge_count,
+    output = table.concat(lines, "\n"),
+  }
+end
+
 return {
   name = "mermaid",
-  version = "0.1.0",
-  description = "Inspect .mmd/.mermaid diagrams for diagram type, direction, subgraphs, nodes, and edges",
+  version = "0.2.0",
+  description = "Inspect .mmd/.mermaid diagrams and export .fig page hierarchies to Mermaid flowchart syntax",
   capabilities = { "doc:read" },
+  hooks = {
+    exporters = { "mermaid" },
+  },
   commands = {
     inspect = {
       description = "Parse and summarize a .mmd/.mermaid file or inline content",
       run = run_inspect,
+    },
+    export = {
+      description = "Export a .fig page hierarchy into Mermaid flowchart TD syntax",
+      run = run_export,
     },
   },
   tools = {
@@ -411,6 +529,32 @@ return {
         },
       },
       run = run_inspect,
+    },
+    export = {
+      description = "Export a .fig document page hierarchy to Mermaid flowchart syntax",
+      input_schema = {
+        type = "object",
+        required = { "file" },
+        properties = {
+          file = {
+            type = "string",
+            description = "Path to the .fig document within workspace root",
+          },
+          page = {
+            type = "integer",
+            minimum = 0,
+            default = 0,
+            description = "0-based page index (default 0)",
+          },
+          direction = {
+            type = "string",
+            enum = { "TD", "TB", "LR", "RL", "BT" },
+            default = "TD",
+            description = "Flowchart direction (default TD)",
+          },
+        },
+      },
+      run = run_export,
     },
   },
 }

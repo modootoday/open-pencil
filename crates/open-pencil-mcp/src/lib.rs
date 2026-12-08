@@ -1,7 +1,9 @@
+mod calc;
 #[cfg(feature = "http")]
 pub mod http;
 pub mod protocol;
 pub mod resources;
+mod tokens_import;
 pub mod tools;
 pub mod transport;
 
@@ -13,27 +15,36 @@ use protocol::{
 };
 use resources::{ResourceReadError, list_resource_templates, list_resources, read_resource};
 use serde_json::{Value, json};
-use tools::{ToolDispatchError, all_tool_definitions, dispatch_tool_call};
+pub use tools::ToolPolicy;
+use tools::{ToolDispatchError, all_tool_definitions_with_policy, dispatch_tool_call_with_policy};
 
 pub struct McpServer<D: DocumentEngine, P: PluginHostApi> {
     engine: D,
     plugins: P,
     safe_root: Option<SafeRoot>,
+    tool_policy: ToolPolicy,
 }
 
 impl<D: DocumentEngine, P: PluginHostApi> McpServer<D, P> {
     #[must_use]
-    pub const fn new(engine: D, plugins: P) -> Self {
+    pub fn new(engine: D, plugins: P) -> Self {
         Self {
             engine,
             plugins,
             safe_root: None,
+            tool_policy: ToolPolicy::default(),
         }
     }
 
     #[must_use]
     pub fn with_safe_root(mut self, safe_root: SafeRoot) -> Self {
         self.safe_root = Some(safe_root);
+        self
+    }
+
+    #[must_use]
+    pub fn with_tool_policy(mut self, tool_policy: ToolPolicy) -> Self {
+        self.tool_policy = tool_policy;
         self
     }
 
@@ -50,6 +61,11 @@ impl<D: DocumentEngine, P: PluginHostApi> McpServer<D, P> {
     #[must_use]
     pub const fn safe_root(&self) -> Option<&SafeRoot> {
         self.safe_root.as_ref()
+    }
+
+    #[must_use]
+    pub const fn tool_policy(&self) -> &ToolPolicy {
+        &self.tool_policy
     }
 
     #[must_use]
@@ -92,7 +108,7 @@ impl<D: DocumentEngine, P: PluginHostApi> McpServer<D, P> {
                 }),
             ),
             "tools/list" => {
-                let tools = all_tool_definitions(&self.plugins);
+                let tools = all_tool_definitions_with_policy(&self.plugins, &self.tool_policy);
                 JsonRpcResponse::ok(id, json!({ "tools": tools }))
             }
             "tools/call" => self.handle_tools_call(id, &req.params),
@@ -251,10 +267,11 @@ impl<D: DocumentEngine, P: PluginHostApi> McpServer<D, P> {
             }
         };
 
-        match dispatch_tool_call(
+        match dispatch_tool_call_with_policy(
             &self.engine,
             &self.plugins,
             self.safe_root.as_ref(),
+            &self.tool_policy,
             name,
             arguments,
         ) {
@@ -283,7 +300,10 @@ mod tests {
         McpServer::new(MockDocumentEngine, MockPluginHost)
     }
 
-    fn call_json(server: &McpServer<MockDocumentEngine, MockPluginHost>, req: &str) -> Value {
+    fn call_json<D: DocumentEngine, P: PluginHostApi>(
+        server: &McpServer<D, P>,
+        req: &str,
+    ) -> Value {
         let raw = server.handle_line(req).unwrap();
         serde_json::from_str(&raw).unwrap()
     }
@@ -335,11 +355,17 @@ mod tests {
             "fig_diff_nodes",
             "fig_preview_patch",
             "fig_patch",
+            "fig_ancestors",
+            "fig_bounds",
+            "fig_describe",
+            "fig_calc",
+            "fig_import_tokens",
+            "sketch_inspect",
             "plugin:hello:summary",
         ] {
             assert!(names.contains(&expected), "missing tool {expected}");
         }
-        let expected_count = if cfg!(feature = "render") { 21 } else { 20 };
+        let expected_count = if cfg!(feature = "render") { 27 } else { 26 };
         assert_eq!(tools.len(), expected_count);
 
         for tool in tools {
@@ -348,7 +374,10 @@ mod tests {
                 "missing annotations on tool {}",
                 tool["name"]
             );
-            if tool["name"] == "fig_patch" {
+            if matches!(
+                tool["name"].as_str(),
+                Some("fig_patch" | "fig_import_tokens")
+            ) {
                 assert_eq!(tool["annotations"]["readOnlyHint"], false);
                 assert_eq!(tool["annotations"]["destructiveHint"], true);
             } else {
@@ -656,7 +685,7 @@ mod tests {
         assert_eq!(r2["id"], 2);
         assert_eq!(r2["result"], json!({}));
         assert_eq!(r3["id"], 3);
-        let expected_count = if cfg!(feature = "render") { 21 } else { 20 };
+        let expected_count = if cfg!(feature = "render") { 27 } else { 26 };
         assert_eq!(
             r3["result"]["tools"].as_array().unwrap().len(),
             expected_count
@@ -1021,6 +1050,27 @@ mod tests {
         assert!(ok_ping.starts_with("HTTP/1.1 200"));
         assert!(ok_ping.contains("\"jsonrpc\":\"2.0\""));
 
+        let send_raw = |raw_req: &str| -> String {
+            let mut stream = TcpStream::connect(addr).unwrap();
+            stream.write_all(raw_req.as_bytes()).unwrap();
+            let mut resp = String::new();
+            stream.read_to_string(&mut resp).unwrap();
+            resp
+        };
+
+        let health =
+            send_raw("GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        assert!(health.starts_with("HTTP/1.1 200"));
+        let health_body = health.split("\r\n\r\n").nth(1).unwrap();
+        let health_json: Value = serde_json::from_str(health_body).unwrap();
+        assert_eq!(health_json["status"], "ok");
+        assert_eq!(health_json["version"], env!("CARGO_PKG_VERSION"));
+
+        let health_post = send_raw(
+            "POST /health HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        );
+        assert!(health_post.starts_with("HTTP/1.1 405"));
+
         let notif = send_http(
             Some("full-mcp"),
             r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
@@ -1028,5 +1078,607 @@ mod tests {
         assert!(notif.starts_with("HTTP/1.1 202"));
 
         handle.shutdown();
+    }
+
+    struct EvalTestPluginHost;
+
+    impl PluginHostApi for EvalTestPluginHost {
+        fn list_plugins(&self) -> Vec<open_pencil_lua::PluginMeta> {
+            let mut plugins = MockPluginHost.list_plugins();
+            plugins.push(open_pencil_lua::PluginMeta {
+                name: "evalhost".to_owned(),
+                version: "0.1.0".to_owned(),
+                description: "Test plugin exposing an eval tool".to_owned(),
+                capabilities: vec![open_pencil_lua::PluginCapability::DocRead],
+                hooks: open_pencil_lua::PluginHooksSpec::default(),
+                commands: Vec::new(),
+                tools: vec![open_pencil_lua::PluginToolSpec {
+                    plugin: "evalhost".to_owned(),
+                    tool: "eval".to_owned(),
+                    full_name: "plugin:evalhost:eval".to_owned(),
+                    description: "Evaluate expression".to_owned(),
+                    input_schema: json!({ "type": "object" }),
+                }],
+                prompts: Vec::new(),
+            });
+            plugins
+        }
+
+        fn list_mcp_tools(&self) -> Vec<open_pencil_lua::PluginToolSpec> {
+            let mut tools = MockPluginHost.list_mcp_tools();
+            tools.push(open_pencil_lua::PluginToolSpec {
+                plugin: "evalhost".to_owned(),
+                tool: "eval".to_owned(),
+                full_name: "plugin:evalhost:eval".to_owned(),
+                description: "Evaluate expression".to_owned(),
+                input_schema: json!({ "type": "object" }),
+            });
+            tools
+        }
+
+        fn run_command(
+            &self,
+            plugin: &str,
+            command: &str,
+            input: Value,
+        ) -> Result<Value, PluginError> {
+            MockPluginHost.run_command(plugin, command, input)
+        }
+
+        fn call_mcp_tool(&self, full_name: &str, args: Value) -> Result<Value, PluginError> {
+            if full_name == "plugin:evalhost:eval" {
+                return Ok(json!({ "evaluated": true, "args": args }));
+            }
+            MockPluginHost.call_mcp_tool(full_name, args)
+        }
+
+        fn eval_script(&self, code: &str, input: Value) -> Result<Value, PluginError> {
+            MockPluginHost.eval_script(code, input)
+        }
+    }
+
+    #[derive(Clone, Default)]
+    struct MultiVarEngine;
+
+    impl DocumentEngine for MultiVarEngine {
+        fn info(
+            &self,
+            path: &std::path::Path,
+        ) -> Result<open_pencil_core::DocumentInfo, open_pencil_core::CoreError> {
+            MockDocumentEngine.info(path)
+        }
+
+        fn pages(
+            &self,
+            path: &std::path::Path,
+        ) -> Result<Vec<open_pencil_core::PageSummary>, open_pencil_core::CoreError> {
+            MockDocumentEngine.pages(path)
+        }
+
+        fn tree(
+            &self,
+            path: &std::path::Path,
+            page_index: usize,
+            max_depth: Option<usize>,
+        ) -> Result<open_pencil_core::PageTree, open_pencil_core::CoreError> {
+            MockDocumentEngine.tree(path, page_index, max_depth)
+        }
+
+        fn node(
+            &self,
+            path: &std::path::Path,
+            page_index: usize,
+            node_id: &str,
+        ) -> Result<open_pencil_core::NodeSummary, open_pencil_core::CoreError> {
+            MockDocumentEngine.node(path, page_index, node_id)
+        }
+
+        fn find(
+            &self,
+            path: &std::path::Path,
+            query: &str,
+            page_index: Option<usize>,
+        ) -> Result<Vec<open_pencil_core::LayerMatch>, open_pencil_core::CoreError> {
+            MockDocumentEngine.find(path, query, page_index)
+        }
+
+        fn query(
+            &self,
+            path: &std::path::Path,
+            selector: &str,
+            page_index: Option<usize>,
+        ) -> Result<Vec<open_pencil_core::LayerMatch>, open_pencil_core::CoreError> {
+            MockDocumentEngine.query(path, selector, page_index)
+        }
+
+        fn variables(
+            &self,
+            _path: &std::path::Path,
+        ) -> Result<open_pencil_core::VariablesSummary, open_pencil_core::CoreError> {
+            Ok(open_pencil_core::VariablesSummary {
+                collections: vec![open_pencil_core::VariableCollectionSummary {
+                    id: "col:1".to_owned(),
+                    name: "Tokens".to_owned(),
+                    mode_count: 1,
+                }],
+                variables: vec![
+                    open_pencil_core::VariableSummary {
+                        id: "var:1".to_owned(),
+                        name: "surface/primary".to_owned(),
+                        collection_id: "col:1".to_owned(),
+                        value_type: "COLOR".to_owned(),
+                    },
+                    open_pencil_core::VariableSummary {
+                        id: "var:2".to_owned(),
+                        name: "spacing/md".to_owned(),
+                        collection_id: "col:1".to_owned(),
+                        value_type: "FLOAT".to_owned(),
+                    },
+                    open_pencil_core::VariableSummary {
+                        id: "var:3".to_owned(),
+                        name: "label/greeting".to_owned(),
+                        collection_id: "col:1".to_owned(),
+                        value_type: "STRING".to_owned(),
+                    },
+                    open_pencil_core::VariableSummary {
+                        id: "var:4".to_owned(),
+                        name: "feature/enabled".to_owned(),
+                        collection_id: "col:1".to_owned(),
+                        value_type: "BOOLEAN".to_owned(),
+                    },
+                ],
+            })
+        }
+
+        fn resolved_variables(
+            &self,
+            path: &std::path::Path,
+            mode: Option<&str>,
+        ) -> Result<open_pencil_core::ResolvedVariablesReport, open_pencil_core::CoreError>
+        {
+            let summary = self.variables(path)?;
+            Ok(open_pencil_core::ResolvedVariablesReport {
+                mode: mode.map(str::to_owned),
+                collections: vec![open_pencil_core::ResolvedCollectionSummary {
+                    id: "col:1".to_owned(),
+                    name: "Tokens".to_owned(),
+                    default_mode_id: "mode:1".to_owned(),
+                    modes: vec![open_pencil_core::VariableModeSummary {
+                        id: "mode:1".to_owned(),
+                        name: "Default".to_owned(),
+                    }],
+                }],
+                variables: summary
+                    .variables
+                    .into_iter()
+                    .map(|v| open_pencil_core::ResolvedVariableEntry {
+                        id: v.id,
+                        name: v.name,
+                        collection_id: v.collection_id,
+                        value_type: v.value_type,
+                        mode_id: mode.unwrap_or("mode:1").to_owned(),
+                        resolved: None,
+                        alias_target: None,
+                    })
+                    .collect(),
+            })
+        }
+
+        fn diff_files(
+            &self,
+            before: &std::path::Path,
+            after: &std::path::Path,
+            page_index: usize,
+        ) -> Result<open_pencil_core::DiffReport, open_pencil_core::CoreError> {
+            MockDocumentEngine.diff_files(before, after, page_index)
+        }
+
+        fn patch_file(
+            &self,
+            path: &std::path::Path,
+            output: Option<&std::path::Path>,
+            ops: &[open_pencil_core::PatchOp],
+            dry_run: bool,
+        ) -> Result<open_pencil_core::PatchReport, open_pencil_core::CoreError> {
+            MockDocumentEngine.patch_file(path, output, ops, dry_run)
+        }
+
+        fn node_detail(
+            &self,
+            path: &std::path::Path,
+            page_index: usize,
+            node_id: &str,
+        ) -> Result<open_pencil_core::NodeDetail, open_pencil_core::CoreError> {
+            MockDocumentEngine.node_detail(path, page_index, node_id)
+        }
+
+        fn ancestors(
+            &self,
+            path: &std::path::Path,
+            page_index: usize,
+            node_id: &str,
+        ) -> Result<Vec<open_pencil_core::NodeSummary>, open_pencil_core::CoreError> {
+            MockDocumentEngine.ancestors(path, page_index, node_id)
+        }
+
+        fn describe(
+            &self,
+            path: &std::path::Path,
+            page_index: usize,
+            node_id: &str,
+        ) -> Result<open_pencil_core::NodeDescribe, open_pencil_core::CoreError> {
+            MockDocumentEngine.describe(path, page_index, node_id)
+        }
+
+        fn sketch_inspect(
+            &self,
+            path: &std::path::Path,
+        ) -> Result<open_pencil_core::SketchDocumentSummary, open_pencil_core::CoreError> {
+            MockDocumentEngine.sketch_inspect(path)
+        }
+    }
+
+    #[test]
+    fn enforces_tool_policy_in_list_and_call() {
+        let default_policy = ToolPolicy::default();
+        assert!(default_policy.allow_eval);
+        assert!(default_policy.disabled_tools.is_empty());
+
+        let server_allowed = McpServer::new(MockDocumentEngine, EvalTestPluginHost);
+        let list_allowed = serde_json::from_str::<Value>(
+            &server_allowed
+                .handle_line(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
+                .unwrap(),
+        )
+        .unwrap();
+        let names_allowed: Vec<&str> = list_allowed["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(names_allowed.contains(&"plugin:evalhost:eval"));
+        assert!(names_allowed.contains(&"fig_patch"));
+
+        let mut disabled = std::collections::HashSet::new();
+        disabled.insert("fig_patch".to_owned());
+        let policy = ToolPolicy {
+            disabled_tools: disabled,
+            allow_eval: false,
+        };
+        let server_restricted =
+            McpServer::new(MockDocumentEngine, EvalTestPluginHost).with_tool_policy(policy);
+        assert!(!server_restricted.tool_policy().allow_eval);
+
+        let list_restricted = serde_json::from_str::<Value>(
+            &server_restricted
+                .handle_line(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
+                .unwrap(),
+        )
+        .unwrap();
+        let names_restricted: Vec<&str> = list_restricted["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(!names_restricted.contains(&"fig_patch"));
+        assert!(!names_restricted.contains(&"plugin:evalhost:eval"));
+        assert!(names_restricted.contains(&"fig_info"));
+
+        let disabled_call = serde_json::from_str::<Value>(
+            &server_restricted
+                .handle_line(
+                    r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"fig_patch","arguments":{"path":"demo.fig","ops":[]}}}"#,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(disabled_call["error"]["code"], -32602);
+        assert!(
+            disabled_call["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("disabled")
+        );
+
+        let eval_plugin_call = serde_json::from_str::<Value>(
+            &server_restricted
+                .handle_line(
+                    r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"plugin:evalhost:eval","arguments":{}}}"#,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(eval_plugin_call["error"]["code"], -32602);
+        assert!(
+            eval_plugin_call["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("eval")
+        );
+
+        let eval_core_call = serde_json::from_str::<Value>(
+            &server_restricted
+                .handle_line(
+                    r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"eval","arguments":{}}}"#,
+                )
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(eval_core_call["error"]["code"], -32602);
+        assert!(
+            eval_core_call["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("eval")
+        );
+    }
+
+    #[test]
+    fn calls_wave7_core_tools_and_enforces_safe_root() {
+        let temp_base = std::env::temp_dir().join("open-pencil-mcp-wave7-tools-test");
+        let _ = std::fs::remove_dir_all(&temp_base);
+        let root_dir = temp_base.join("ws");
+        std::fs::create_dir_all(&root_dir).unwrap();
+        std::fs::write(root_dir.join("demo.fig"), b"ok").unwrap();
+        std::fs::write(root_dir.join("demo.sketch"), b"ok").unwrap();
+
+        let safe_root = SafeRoot::new(&root_dir).unwrap();
+        let server = McpServer::new(MultiVarEngine, MockPluginHost).with_safe_root(safe_root);
+
+        let ancestors = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":200,"method":"tools/call","params":{"name":"fig_ancestors","arguments":{"path":"demo.fig","page_index":0,"node_id":"1:2"}}}"#,
+        );
+        assert_eq!(ancestors["result"]["isError"], false);
+        let ancestors_body: Value =
+            serde_json::from_str(ancestors["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(ancestors_body[0]["id"], "0:1");
+
+        let bounds = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":201,"method":"tools/call","params":{"name":"fig_bounds","arguments":{"path":"demo.fig","page_index":0,"node_id":"1:2"}}}"#,
+        );
+        assert_eq!(bounds["result"]["isError"], false);
+        let bounds_body: Value =
+            serde_json::from_str(bounds["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(bounds_body["has_bounds"], true);
+        assert_eq!(bounds_body["rect"]["width"], 320.0);
+        assert_eq!(bounds_body["rect"]["height"], 200.0);
+        assert_eq!(bounds_body["center"]["x"], 160.0);
+        assert_eq!(bounds_body["center"]["y"], 100.0);
+
+        let describe = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":202,"method":"tools/call","params":{"name":"fig_describe","arguments":{"path":"demo.fig","page_index":0,"node_id":"1:2"}}}"#,
+        );
+        assert_eq!(describe["result"]["isError"], false);
+        let describe_body: Value =
+            serde_json::from_str(describe["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(describe_body["node"]["id"], "1:2");
+        assert_eq!(describe_body["ancestors"][0]["id"], "0:1");
+
+        let sketch = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":203,"method":"tools/call","params":{"name":"sketch_inspect","arguments":{"path":"demo.sketch"}}}"#,
+        );
+        assert_eq!(sketch["result"]["isError"], false);
+        let sketch_body: Value =
+            serde_json::from_str(sketch["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(sketch_body["app_version"], "99.0");
+        assert_eq!(sketch_body["pages"][0]["layers"][0]["name"], "Card");
+
+        let import_dtcg = call_json(
+            &server,
+            r##"{"jsonrpc":"2.0","id":204,"method":"tools/call","params":{"name":"fig_import_tokens","arguments":{"path":"demo.fig","tokens":{"surface":{"primary":{"$type":"color","$value":"#112233"}},"spacing":{"md":{"$type":"number","$value":16}},"label":{"greeting":{"$type":"string","$value":"Hi"}},"feature":{"enabled":{"$type":"boolean","$value":true}}}}}}"##,
+        );
+        assert_eq!(import_dtcg["result"]["isError"], false);
+        let import_body: Value = serde_json::from_str(
+            import_dtcg["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(import_body["dry_run"], true);
+        assert_eq!(import_body["wrote"], false);
+        assert_eq!(import_body["matched_count"], 4);
+        assert_eq!(import_body["patch"]["changed_count"], 4);
+        assert_eq!(import_body["ops"][0]["op"], "set_variable_boolean");
+        assert_eq!(import_body["ops"][1]["op"], "set_variable_string");
+        assert_eq!(import_body["ops"][2]["op"], "set_variable_float");
+        assert_eq!(import_body["ops"][3]["op"], "set_variable_color");
+
+        let import_flat = call_json(
+            &server,
+            r##"{"jsonrpc":"2.0","id":205,"method":"tools/call","params":{"name":"fig_import_tokens","arguments":{"path":"demo.fig","output":"out.fig","dry_run":false,"tokens":{"surface/primary":"#445566","feature/enabled":false,"missing/token":"x"}}}}"##,
+        );
+        assert_eq!(import_flat["result"]["isError"], false);
+        let flat_body: Value = serde_json::from_str(
+            import_flat["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(flat_body["dry_run"], false);
+        assert_eq!(flat_body["wrote"], true);
+        assert_eq!(flat_body["matched_count"], 2);
+        assert_eq!(flat_body["unmatched"].as_array().unwrap().len(), 1);
+
+        let import_skipped = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":206,"method":"tools/call","params":{"name":"fig_import_tokens","arguments":{"path":"demo.fig","tokens":{"surface/primary":{"$type":"boolean","$value":true}}}}}"#,
+        );
+        assert_eq!(import_skipped["result"]["isError"], false);
+        let skipped_body: Value = serde_json::from_str(
+            import_skipped["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(skipped_body["matched_count"], 0);
+        assert_eq!(skipped_body["skipped"].as_array().unwrap().len(), 1);
+
+        for (id, tool_name, arguments) in [
+            (
+                210,
+                "fig_ancestors",
+                json!({ "path": "../outside.fig", "node_id": "1:2" }),
+            ),
+            (
+                211,
+                "fig_bounds",
+                json!({ "path": "../outside.fig", "node_id": "1:2" }),
+            ),
+            (
+                212,
+                "fig_describe",
+                json!({ "path": "../outside.fig", "node_id": "1:2" }),
+            ),
+            (
+                213,
+                "sketch_inspect",
+                json!({ "path": "../outside.sketch" }),
+            ),
+            (
+                214,
+                "fig_import_tokens",
+                json!({ "path": "../outside.fig", "tokens": { "surface/primary": "#000000" } }),
+            ),
+            (
+                215,
+                "fig_import_tokens",
+                json!({ "path": "demo.fig", "output": "../outside.fig", "tokens": { "surface/primary": "#000000" } }),
+            ),
+        ] {
+            let escaped = call_json(
+                &server,
+                &json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "method": "tools/call",
+                    "params": {
+                        "name": tool_name,
+                        "arguments": arguments,
+                    }
+                })
+                .to_string(),
+            );
+            assert_eq!(
+                escaped["result"]["isError"], true,
+                "{tool_name} must deny SafeRoot escape"
+            );
+            assert!(
+                escaped["result"]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("escapes workspace root"),
+                "{tool_name} should report SafeRoot escape"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&temp_base);
+    }
+
+    #[test]
+    fn fig_calc_computes_deterministic_design_math() {
+        let server = test_server();
+
+        let contrast_max = call_json(
+            &server,
+            r##"{"jsonrpc":"2.0","id":300,"method":"tools/call","params":{"name":"fig_calc","arguments":{"operation":"contrast_ratio","foreground":"#000000","background":"#ffffff"}}}"##,
+        );
+        assert_eq!(contrast_max["result"]["isError"], false);
+        let c_body: Value = serde_json::from_str(
+            contrast_max["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert!((c_body["ratio"].as_f64().unwrap() - 21.0).abs() < 1e-6);
+        assert_eq!(c_body["aa_normal"], true);
+        assert_eq!(c_body["aaa_normal"], true);
+        assert_eq!(c_body["level"], "AAA");
+
+        let contrast_fail = call_json(
+            &server,
+            r##"{"jsonrpc":"2.0","id":301,"method":"tools/call","params":{"name":"fig_calc","arguments":{"operation":"contrast_ratio","foreground":"#999999","background":"#aaaaaa"}}}"##,
+        );
+        let cf_body: Value = serde_json::from_str(
+            contrast_fail["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cf_body["aa_normal"], false);
+        assert_eq!(cf_body["aa_large"], false);
+        assert_eq!(cf_body["level"], "FAIL");
+
+        let spacing_single = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":302,"method":"tools/call","params":{"name":"fig_calc","arguments":{"operation":"spacing_check","value":18,"base":8}}}"#,
+        );
+        let ss_body: Value = serde_json::from_str(
+            spacing_single["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ss_body["aligned"], false);
+        assert_eq!(ss_body["nearest"], 16.0);
+        assert_eq!(ss_body["delta"], -2.0);
+
+        let spacing_many = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":303,"method":"tools/call","params":{"name":"fig_calc","arguments":{"operation":"spacing_check","values":[8,16,24],"base":8}}}"#,
+        );
+        let sm_body: Value = serde_json::from_str(
+            spacing_many["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(sm_body["all_aligned"], true);
+        assert_eq!(sm_body["items"].as_array().unwrap().len(), 3);
+
+        let px_to_rem = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":304,"method":"tools/call","params":{"name":"fig_calc","arguments":{"operation":"px_to_rem","value":24,"base_font_size":16}}}"#,
+        );
+        let p2r: Value =
+            serde_json::from_str(px_to_rem["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(p2r["rem"], 1.5);
+        assert_eq!(p2r["css"], "1.5rem");
+
+        let rem_to_px = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":305,"method":"tools/call","params":{"name":"fig_calc","arguments":{"operation":"rem_to_px","value":1.25,"base_font_size":16}}}"#,
+        );
+        let r2p: Value =
+            serde_json::from_str(rem_to_px["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(r2p["px"], 20.0);
+        assert_eq!(r2p["css"], "20px");
+
+        let aspect = call_json(
+            &server,
+            r#"{"jsonrpc":"2.0","id":306,"method":"tools/call","params":{"name":"fig_calc","arguments":{"operation":"aspect_ratio","width":1920,"height":1080,"target_width":1280}}}"#,
+        );
+        let ar: Value =
+            serde_json::from_str(aspect["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(ar["simplified"], "16:9");
+        assert_eq!(ar["ratio_width"], 16);
+        assert_eq!(ar["ratio_height"], 9);
+        assert_eq!(ar["orientation"], "landscape");
+        assert_eq!(ar["computed_height"], 720.0);
+
+        let bad_hex = call_json(
+            &server,
+            r##"{"jsonrpc":"2.0","id":307,"method":"tools/call","params":{"name":"fig_calc","arguments":{"operation":"contrast_ratio","foreground":"not-hex","background":"#ffffff"}}}"##,
+        );
+        assert_eq!(bad_hex["error"]["code"], -32602);
     }
 }
