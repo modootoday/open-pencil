@@ -1,6 +1,8 @@
 mod commands;
 pub mod error;
 mod format;
+#[cfg(feature = "studio")]
+pub mod studio;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, Write};
@@ -355,6 +357,12 @@ pub enum Command {
         #[arg(long, default_value = "mcp,rpc,files")]
         scopes: String,
     },
+    /// Launch the optional pure-Rust Meari native desktop Studio (requires `--features studio`)
+    #[cfg(feature = "studio")]
+    Studio {
+        /// Optional initial .fig document to open inside Studio
+        file: Option<PathBuf>,
+    },
 }
 
 /// Plugin management and execution subcommands.
@@ -703,6 +711,11 @@ pub fn execute_with<D: DocumentEngine, P: PluginHostApi>(
             *no_eval,
         ),
         Command::Mcp { action: None, .. } => Err(CliError::McpStdioRequired),
+        #[cfg(feature = "studio")]
+        Command::Studio { file } => {
+            studio::launch_studio(file.as_deref(), &cli.root)?;
+            Ok(String::new())
+        }
     }
 }
 

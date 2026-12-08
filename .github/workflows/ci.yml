@@ -63,11 +63,16 @@ jobs:
           - label: windows
             os: windows-2025
           - label: macos
-            os: macos-15
+            os: macos-15-intel
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+
+      - name: Install Linux font libraries for optional meari features
+        if: runner.os == 'Linux'
+        shell: bash
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libfontconfig1-dev libfreetype-dev
 
       - name: Show active Rust toolchain
         shell: bash
@@ -82,6 +87,10 @@ jobs:
         shell: bash
         run: cargo fmt --all -- --check
 
+      - name: Run Clippy (--no-default-features)
+        shell: bash
+        run: cargo clippy --workspace --all-targets --no-default-features -- -D warnings
+
       - name: Run Clippy (--all-features)
         shell: bash
         run: cargo clippy --workspace --all-targets --all-features -- -D warnings
@@ -89,6 +98,10 @@ jobs:
       - name: Run workspace tests (--no-default-features)
         shell: bash
         run: cargo test --workspace --no-default-features --locked
+
+      - name: Run workspace tests (--features http,render)
+        shell: bash
+        run: cargo test --workspace --features http,render --locked
 
       - name: Run workspace tests (--all-features)
         shell: bash

@@ -1,12 +1,15 @@
 use std::path::Path;
 
 use crate::contract::{
-    AutoLayoutSummary, ComponentSummary, CoreError, DiffEntry, DiffReport, DocumentEngine,
-    DocumentInfo, FontSummary, LayerBindingSummary, LayerMatch, NodeBounds, NodeDescribe,
-    NodeDetail, NodeDiffReport, NodeSummary, PageSummary, PageTree, PaintSummary,
+    AutoLayoutSummary, BooleanOpKind, BooleanPathResult, ComponentSummary, ComputedLayoutNode,
+    ComputedLayoutTree, CoreError, CreateNodeSpec, DiffEntry, DiffReport, DocumentEngine,
+    DocumentInfo, FontSummary, HtmlImportOptions, HtmlImportReport, LayerBindingSummary,
+    LayerMatch, MutationReport, NodeBounds, NodeDescribe, NodeDetail, NodeDiffReport, NodeSummary,
+    OpLogActionReport, OpLogEntry, PageSummary, PageTree, PaintSummary, PixelDiffReport,
     ResolvedCollectionSummary, ResolvedLiteral, ResolvedVariableEntry, ResolvedVariablesReport,
-    SketchDocumentSummary, SketchLayerSummary, SketchPageSummary, SpecSummary, TextStyleSummary,
-    VariableCollectionSummary, VariableModeSummary, VariableSummary, VariablesSummary,
+    SketchDocumentSummary, SketchLayerSummary, SketchPageSummary, SpecSummary, StructuralOp,
+    TextStyleSummary, VariableCollectionSummary, VariableModeSummary, VariableSummary,
+    VariablesSummary,
 };
 use crate::patch::{PatchOp, PatchRecordChange, PatchReport, RgbaColor};
 
@@ -418,6 +421,151 @@ impl DocumentEngine for MockDocumentEngine {
             }],
             text_styles: Vec::new(),
             colors: Vec::new(),
+        })
+    }
+
+    fn create_fig(
+        &self,
+        path: &Path,
+        _page_name: Option<&str>,
+    ) -> Result<MutationReport, CoreError> {
+        Ok(MutationReport {
+            path: path.display().to_string(),
+            applied_count: 1,
+            created_node_ids: vec!["0:1".to_owned()],
+            deleted_node_ids: Vec::new(),
+            op_id: Some("op:mock-create".to_owned()),
+            output_bytes: 128,
+        })
+    }
+
+    fn mutate_fig(
+        &self,
+        path: &Path,
+        ops: &[StructuralOp],
+        _record_oplog: bool,
+    ) -> Result<MutationReport, CoreError> {
+        let _hint: Option<CreateNodeSpec> = None;
+        Ok(MutationReport {
+            path: path.display().to_string(),
+            applied_count: ops.len(),
+            created_node_ids: vec!["1:3".to_owned()],
+            deleted_node_ids: Vec::new(),
+            op_id: Some("op:mock-mutate".to_owned()),
+            output_bytes: 256,
+        })
+    }
+
+    fn undo_fig(&self, path: &Path) -> Result<OpLogActionReport, CoreError> {
+        Ok(OpLogActionReport {
+            action: "undo".to_owned(),
+            entry_id: "op:mock-mutate".to_owned(),
+            target_path: path.display().to_string(),
+            restored_bytes: 128,
+        })
+    }
+
+    fn redo_fig(&self, path: &Path) -> Result<OpLogActionReport, CoreError> {
+        Ok(OpLogActionReport {
+            action: "redo".to_owned(),
+            entry_id: "op:mock-mutate".to_owned(),
+            target_path: path.display().to_string(),
+            restored_bytes: 256,
+        })
+    }
+
+    fn history_fig(&self, _path: &Path) -> Result<Vec<OpLogEntry>, CoreError> {
+        Ok(vec![OpLogEntry {
+            id: "op:mock-mutate".to_owned(),
+            timestamp_unix: 0,
+            action: "mutate".to_owned(),
+            summary: "1 operation".to_owned(),
+            snapshot_sha256: "0000000000000000".to_owned(),
+            reverted: false,
+        }])
+    }
+
+    fn compute_layout(
+        &self,
+        _path: &Path,
+        page_index: usize,
+        viewport_width: f32,
+        viewport_height: f32,
+    ) -> Result<ComputedLayoutTree, CoreError> {
+        Ok(ComputedLayoutTree {
+            page_index,
+            viewport_width: f64::from(viewport_width),
+            viewport_height: f64::from(viewport_height),
+            nodes: vec![ComputedLayoutNode {
+                id: "1:2".to_owned(),
+                name: "Card".to_owned(),
+                kind: "FRAME".to_owned(),
+                depth: 1,
+                x: 0.0,
+                y: 0.0,
+                width: 320.0,
+                height: 200.0,
+            }],
+        })
+    }
+
+    fn boolean_op(
+        &self,
+        op: BooleanOpKind,
+        lhs_svg_path: &str,
+        _rhs_svg_path: &str,
+    ) -> Result<BooleanPathResult, CoreError> {
+        Ok(BooleanPathResult {
+            operation: op,
+            svg_path: lhs_svg_path.to_owned(),
+            subpath_count: 1,
+            bounds: None,
+        })
+    }
+
+    fn export_pdf_bytes(
+        &self,
+        _path: &Path,
+        _page_index: usize,
+        _scale: f32,
+    ) -> Result<Vec<u8>, CoreError> {
+        Ok(b"%PDF-1.4\n%%EOF\n".to_vec())
+    }
+
+    fn diff_pixels(
+        &self,
+        before: &Path,
+        after: &Path,
+        _page_index: usize,
+        _scale: f32,
+        _include_diff_png: bool,
+    ) -> Result<PixelDiffReport, CoreError> {
+        Ok(PixelDiffReport {
+            before: before.display().to_string(),
+            after: after.display().to_string(),
+            width: 320,
+            height: 200,
+            total_pixels: 64_000,
+            mismatch_pixels: 0,
+            mismatch_ratio: 0.0,
+            diff_png_base64: None,
+        })
+    }
+
+    fn import_html_to_fig(
+        &self,
+        _html: &str,
+        output_path: &Path,
+        options: &HtmlImportOptions,
+    ) -> Result<HtmlImportReport, CoreError> {
+        Ok(HtmlImportReport {
+            output_path: output_path.display().to_string(),
+            page_name: options
+                .page_name
+                .clone()
+                .unwrap_or_else(|| "Imported".to_owned()),
+            created_nodes: 1,
+            warnings: Vec::new(),
         })
     }
 }

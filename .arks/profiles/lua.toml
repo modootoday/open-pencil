@@ -7,6 +7,6 @@ include = [
   "rustfmt.toml",
   "crates/**",
   "meta/**",
-  "plugins/hello/plugin.lua",
+  "plugins/**",
 ]
 exclude = ["target/**"]

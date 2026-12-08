@@ -6,5 +6,6 @@ include = [
   "clippy.toml",
   "rustfmt.toml",
   "crates/**",
+  "studio/**",
 ]
 exclude = ["target/**"]
