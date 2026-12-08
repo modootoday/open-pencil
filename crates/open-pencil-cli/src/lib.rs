@@ -20,6 +20,8 @@ use open_pencil_lua::{
 };
 
 pub use commands::diff::DiffCommand;
+#[cfg(feature = "html-import")]
+pub use commands::import::ImportCommand;
 pub use commands::libraries::LibrariesCommand;
 pub use commands::mcp::{CliToolPolicy, McpCommand, run_mcp_with_policy};
 pub use commands::tokens::TokensCommand;
@@ -297,16 +299,86 @@ pub enum Command {
         #[command(subcommand)]
         action: LibrariesCommand,
     },
-    /// Export a document page via the export plugin
+    /// Create a new scratch .fig document with a single blank page
+    Create {
+        /// Output .fig path inside the workspace root
+        file: PathBuf,
+        /// Optional name of the first page
+        #[arg(long)]
+        page_name: Option<String>,
+    },
+    /// Apply structural operations (create, delete, clone, reparent, patch) to a .fig document
+    Mutate {
+        /// Path to the .fig document to mutate in place
+        file: PathBuf,
+        /// JSON array of structural operations, or a path to a JSON file containing them
+        #[arg(long)]
+        ops_json: String,
+        /// Skip recording an undoable op-log snapshot
+        #[arg(long)]
+        no_oplog: bool,
+    },
+    /// Revert the latest op-log entry of a .fig document
+    Undo {
+        /// Path to the .fig document
+        file: PathBuf,
+    },
+    /// Re-apply the latest reverted op-log entry of a .fig document
+    Redo {
+        /// Path to the .fig document
+        file: PathBuf,
+    },
+    /// List op-log history entries for a .fig document
+    History {
+        /// Path to the .fig document
+        file: PathBuf,
+    },
+    /// Compute auto-layout boxes for a page (requires `--features layout`)
+    #[cfg(feature = "layout")]
+    Layout {
+        /// Path to the document file
+        file: PathBuf,
+        /// Zero-based page index
+        #[arg(long, default_value_t = 0)]
+        page: usize,
+        /// Viewport width in pixels
+        #[arg(long, default_value_t = 1440.0)]
+        width: f32,
+        /// Viewport height in pixels
+        #[arg(long, default_value_t = 900.0)]
+        height: f32,
+    },
+    /// Run a 2D boolean operation over two SVG paths (requires `--features vector`)
+    #[cfg(feature = "vector")]
+    Boolean {
+        /// Boolean operation to apply
+        #[arg(value_parser = ["union", "subtract", "intersect", "exclude"])]
+        op: String,
+        /// Left-hand SVG path data, or `@<file>` inside the workspace root
+        lhs: String,
+        /// Right-hand SVG path data, or `@<file>` inside the workspace root
+        rhs: String,
+    },
+    /// Import external sources into a new .fig document (requires `--features html-import`)
+    #[cfg(feature = "html-import")]
+    Import {
+        /// Import subcommand
+        #[command(subcommand)]
+        action: ImportCommand,
+    },
+    /// Export a document page via the export plugin, the PDF writer, or the pptx plugin
     Export {
         /// Path to the document file
         file: PathBuf,
-        /// Output export format (markdown, spec, svg, jsx, tailwind-jsx, html, vue, react, component-map, storybook)
+        /// Output export format (markdown, spec, svg, jsx, tailwind-jsx, html, vue, react, component-map, storybook, pdf, pptx)
         #[arg(long, default_value = "markdown")]
         format: String,
         /// Zero-based page index
         #[arg(long, default_value_t = 0)]
         page: usize,
+        /// Write the export to this path inside the workspace root (required to save pdf/pptx bytes)
+        #[arg(long)]
+        output: Option<PathBuf>,
     },
     /// Render a .fig page wireframe to PNG (requires `--features render`)
     #[cfg(feature = "render")]
@@ -639,7 +711,44 @@ pub fn execute_with<D: DocumentEngine, P: PluginHostApi>(
         Command::Libraries { action } => {
             commands::libraries::execute_libraries(cli, engine, action)
         }
-        Command::Export { file, format, page } => execute_export(cli, plugins, file, format, *page),
+        Command::Create { file, page_name } => {
+            commands::doc_ops::execute_create(cli, engine, file, page_name.as_deref())
+        }
+        Command::Mutate {
+            file,
+            ops_json,
+            no_oplog,
+        } => commands::doc_ops::execute_mutate(cli, engine, file, ops_json, *no_oplog),
+        Command::Undo { file } => commands::doc_ops::execute_undo(cli, engine, file),
+        Command::Redo { file } => commands::doc_ops::execute_redo(cli, engine, file),
+        Command::History { file } => commands::doc_ops::execute_history(cli, engine, file),
+        #[cfg(feature = "layout")]
+        Command::Layout {
+            file,
+            page,
+            width,
+            height,
+        } => commands::doc_ops::execute_layout(cli, engine, file, *page, *width, *height),
+        #[cfg(feature = "vector")]
+        Command::Boolean { op, lhs, rhs } => {
+            commands::doc_ops::execute_boolean(cli, engine, op, lhs, rhs)
+        }
+        #[cfg(feature = "html-import")]
+        Command::Import { action } => commands::import::execute_import(cli, engine, action),
+        Command::Export {
+            file,
+            format,
+            page,
+            output,
+        } => commands::export::execute_export(
+            cli,
+            engine,
+            plugins,
+            file,
+            format,
+            *page,
+            output.as_deref(),
+        ),
         #[cfg(feature = "render")]
         Command::Preview {
             file,
@@ -1062,28 +1171,6 @@ fn execute_analyze<P: PluginHostApi>(
         format::format_json_value(&raw)
     } else {
         format::format_analyze(kind, &raw)
-    }
-}
-
-fn execute_export<P: PluginHostApi>(
-    cli: &Cli,
-    plugins: &P,
-    file: &Path,
-    format_name: &str,
-    page: usize,
-) -> Result<String, CliError> {
-    let safe_root = SafeRoot::new(&cli.root)?;
-    let input_path = safe_root.resolve(file)?;
-    let payload = serde_json::json!({
-        "file": rel_path_for_lua(&safe_root, &input_path),
-        "format": format_name,
-        "page": page,
-    });
-    let raw = plugins.run_command("export", "outline", payload)?;
-    if cli.json {
-        format::format_json_value(&raw)
-    } else {
-        format::format_plugin_output(&raw)
     }
 }
 

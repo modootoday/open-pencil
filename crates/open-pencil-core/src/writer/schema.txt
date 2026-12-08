@@ -1,0 +1,320 @@
+# Trimmed Kiwi schema used when synthesizing scratch .fig documents.
+# Enum values, message field ids and struct field order match the upstream .fig schema.
+# Format: `enum|struct|message Name` followed by indented members:
+#   enum    : <value> <NAME>
+#   struct  : <type> <name>        (type may end with [])
+#   message : <id> <type> <name>
+enum MessageType
+  0 JOIN_START
+  1 NODE_CHANGES
+  2 USER_CHANGES
+  3 JOIN_END
+  4 SIGNAL
+  5 STYLE
+  6 STYLE_SET
+  7 JOIN_START_SKIP_RELOAD
+  8 NOTIFY_SHOULD_UPGRADE
+  9 UPGRADE_DONE
+  10 UPGRADE_REFRESH
+  11 SCENE_GRAPH_QUERY
+  12 SCENE_GRAPH_REPLY
+  13 DIFF
+  14 CLIENT_BROADCAST
+  15 JOIN_START_JOURNALED
+  16 STREAM_START
+  17 STREAM_END
+  18 INTERACTIVE_SLIDE_CHANGE
+  19 RECONNECT_SCENE_GRAPH_QUERY
+  20 RECONNECT_SCENE_GRAPH_REPLY
+  21 JOIN_END_INCREMENTAL_RECONNECT
+  22 NODE_STATUS_CHANGE
+  23 CLIENT_RENDERED
+  24 BUZZ_APPROVAL_CHANGE
+enum NodePhase
+  0 CREATED
+  1 REMOVED
+enum NodeType
+  0 NONE
+  1 DOCUMENT
+  2 CANVAS
+  3 GROUP
+  4 FRAME
+  5 BOOLEAN_OPERATION
+  6 VECTOR
+  7 STAR
+  8 LINE
+  9 ELLIPSE
+  10 RECTANGLE
+  11 REGULAR_POLYGON
+  12 ROUNDED_RECTANGLE
+  13 TEXT
+  14 SLICE
+  15 SYMBOL
+  16 INSTANCE
+  17 STICKY
+  18 SHAPE_WITH_TEXT
+  19 CONNECTOR
+  20 CODE_BLOCK
+  21 WIDGET
+  22 STAMP
+  23 MEDIA
+  24 HIGHLIGHT
+  25 SECTION
+  26 SECTION_OVERLAY
+  27 WASHI_TAPE
+  28 VARIABLE
+  29 TABLE
+  30 TABLE_CELL
+  31 VARIABLE_SET
+  32 SLIDE
+  33 ASSISTED_LAYOUT
+  34 INTERACTIVE_SLIDE_ELEMENT
+  35 VARIABLE_OVERRIDE
+  36 MODULE
+  37 SLIDE_GRID
+  38 SLIDE_ROW
+  39 RESPONSIVE_SET
+  40 CODE_COMPONENT
+  41 TEXT_PATH
+  42 CODE_INSTANCE
+  43 CODE_LIBRARY
+  44 CODE_FILE
+  45 CODE_LAYER
+  46 BRUSH
+  47 MANAGED_STRING
+  48 TRANSFORM
+  49 CMS_RICH_TEXT
+  50 REPEATER
+  51 JSX
+  52 EMBEDDED_PROTOTYPE
+  53 REACT_FIBER
+  54 RESPONSIVE_NODE_SET
+  55 WEBPAGE
+  56 KEYFRAME
+  57 KEYFRAME_TRACK
+  58 ANIMATION_PRESET_INSTANCE
+  59 CODE_EMBED
+  60 BINARY_FILE
+  61 SPEC_BLOCK
+  62 TOOL_INSTANCE
+  63 CUSTOM_EFFECT_INSTANCE
+  64 NATIVE_CODE_LAYER_INSTANCE
+enum BlendMode
+  0 PASS_THROUGH
+  1 NORMAL
+  2 DARKEN
+  3 MULTIPLY
+  4 LINEAR_BURN
+  5 COLOR_BURN
+  6 LIGHTEN
+  7 SCREEN
+  8 LINEAR_DODGE
+  9 COLOR_DODGE
+  10 OVERLAY
+  11 SOFT_LIGHT
+  12 HARD_LIGHT
+  13 DIFFERENCE
+  14 EXCLUSION
+  15 HUE
+  16 SATURATION
+  17 COLOR
+  18 LUMINOSITY
+enum PaintType
+  0 SOLID
+  1 GRADIENT_LINEAR
+  2 GRADIENT_RADIAL
+  3 GRADIENT_ANGULAR
+  4 GRADIENT_DIAMOND
+  5 IMAGE
+  6 EMOJI
+  7 VIDEO
+  8 PATTERN
+  9 NOISE
+  10 CUSTOM
+enum NumberUnits
+  0 RAW
+  1 PIXELS
+  2 PERCENT
+enum StrokeAlign
+  0 CENTER
+  1 INSIDE
+  2 OUTSIDE
+  3 OFFSET
+enum StackMode
+  0 NONE
+  1 HORIZONTAL
+  2 VERTICAL
+  3 GRID
+struct GUID
+  uint sessionID
+  uint localID
+struct Color
+  float r
+  float g
+  float b
+  float a
+struct Vector
+  float x
+  float y
+struct Matrix
+  float m00
+  float m01
+  float m02
+  float m10
+  float m11
+  float m12
+struct ParentIndex
+  GUID guid
+  string position
+struct Number
+  float value
+  NumberUnits units
+struct FontName
+  string family
+  string style
+  string postscript
+struct Blob
+  byte[] bytes
+message Paint
+  1 PaintType type
+  2 Color color
+  3 float opacity
+  4 bool visible
+  5 BlendMode blendMode
+message TextData
+  1 string characters
+message GUIDPath
+  1 GUID[] guids
+message SymbolData
+  1 GUID symbolID
+  2 NodeChange[] symbolOverrides
+  3 float uniformScaleFactor
+message SymbolId
+  1 GUID guid
+enum StyleType
+  0 NONE
+  1 FILL
+  2 STROKE
+  3 TEXT
+  4 EFFECT
+  5 EXPORT
+  6 GRID
+  7 ANIMATION
+message NodeChange
+  1 GUID guid
+  2 NodePhase phase
+  3 ParentIndex parentIndex
+  4 NodeType type
+  5 string name
+  6 bool visible
+  8 float opacity
+  9 BlendMode blendMode
+  11 Vector size
+  12 Matrix transform
+  20 float cornerRadius
+  21 float fontSize
+  26 float strokeWeight
+  29 StrokeAlign strokeAlign
+  38 Paint[] fillPaints
+  39 Paint[] strokePaints
+  40 Number lineHeight
+  41 FontName fontName
+  42 TextData textData
+  105 StackMode stackMode
+  107 float stackSpacing
+  111 GUIDPath guidPath
+  113 SymbolData symbolData
+  125 NodeChange[] derivedSymbolData
+  143 GUID overriddenSymbolID
+  163 StyleType styleType
+  165 Number letterSpacing
+  171 string version
+  209 float stackHorizontalPadding
+  210 float stackVerticalPadding
+  213 GUID overrideKey
+  225 bool isStateGroup
+  233 float stackPaddingRight
+  234 float stackPaddingBottom
+  266 ComponentPropDef[] componentPropDefs
+  268 ComponentPropAssignment[] componentPropAssignments
+  319 string key
+  330 bool isSoftDeleted
+  445 VariableDataMap parameterConsumptionMap
+  495 bool isSlotContent
+message VariableDataMap
+  1 VariableDataMapEntry[] entries
+message VariableDataMapEntry
+  2 VariableData variableData
+  3 VariableField variableField
+enum VariableField
+  10 VISIBLE
+  11 TEXT_DATA
+  37 OVERRIDDEN_SYMBOL_ID
+  40 SLOT_CONTENT_ID
+message ComponentPropAssignment
+  1 GUID defID
+  2 ComponentPropValue value
+  3 VariableData varValue
+message ComponentPropDef
+  1 GUID id
+  3 ComponentPropValue initialValue
+  5 GUID parentPropDefId
+  9 VariableData varValue
+message ComponentPropValue
+  1 bool boolValue
+  2 TextData textValue
+  3 GUID guidValue
+message Message
+  1 MessageType type
+  2 uint sessionID
+  3 uint ackID
+  4 NodeChange[] nodeChanges
+  6 Blob[] blobs
+enum VariableDataType
+  0 BOOLEAN
+  1 FLOAT
+  2 STRING
+  3 ALIAS
+  4 COLOR
+  5 EXPRESSION
+  6 MAP
+  7 SYMBOL_ID
+  8 FONT_STYLE
+  9 TEXT_DATA
+  10 INVALID
+  11 NODE_FIELD_ALIAS
+  12 CMS_ALIAS
+  13 PROP_REF
+  14 IMAGE
+  15 MANAGED_STRING_ALIAS
+  16 LINK
+  17 JS_RUNTIME_ALIAS
+  18 SLOT_CONTENT_ID
+  19 DATE
+  20 KEYFRAME_TRACK_ID
+  21 KEYFRAME_TRACK_PARAMETER_DATA
+  22 EASING
+  23 TIMING
+  24 VECTOR
+  25 COLOR_ARRAY
+  26 LINE
+  27 CIRCLE
+  28 ROTATION_3D
+  29 CIRCLE_POINT
+  30 GRADIENT
+  31 COLOR_POINT
+  32 GRADIENT_PAINT
+message VariableAnyValue
+  1 bool boolValue
+  2 string textValue
+  8 SymbolId symbolIdValue
+  10 TextData textDataValue
+  13 PropRefValue propRefValue
+  18 SlotContentId slotContentIdValue
+message PropRefValue
+  1 GUID defId
+message SlotContentId
+  1 GUID guid
+message VariableData
+  1 VariableAnyValue value
+  2 VariableDataType dataType

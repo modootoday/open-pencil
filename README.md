@@ -12,10 +12,10 @@ ModooToday's clean-slate, lightweight edition of OpenPencil on `modootoday/main`
 | Layer | Crate / Path | Responsibility |
 | --- | --- | --- |
 | Ring 0 (External) | `open-pencil-fig`, `open-pencil-scene-graph` | Upstream crates.io `.fig` parser and variable/binding resolution |
-| Ring 1 (Core) | `crates/open-pencil-core` | Pure Rust `.fig` semantic inspection (`ancestors`, `describe`), lossless Kiwi patching (14 `PatchOp` variants), pure-Rust `.sketch` ZIP+JSON inspection, `SafeRoot` containment, and optional `resvg` PNG preview (`--features render`) |
-| Ring 2 (Plugins) | `crates/open-pencil-lua`, `plugins/`, `meta/` | Sandboxed Lua 5.4 host (`mlua`) with RAII hook guards, capability manifests, prompt rendering, generated `meta/openpencil.d.lua`, and `plugins.lock` SHA-256 verification |
-| Ring 3 (MCP) | `crates/open-pencil-mcp` | MCP 2025 server with `ToolPolicy`, `900_000`-byte output budgets, cursor pagination, `fig://doc` resources, Lua prompts, tool annotations, `fig_patch`/`fig_preview_patch`/`fig_import_tokens`, and optional loopback HTTP (`--features http`) with `GET /health` |
-| Ring 4 (CLI) | `crates/open-pencil-cli` | Single native binary (`openpencil`) composing semantic inspect, `sketch`, `diff`, `patch`, `lint`, `analyze`, `tokens`, `export`, `tool`, `libraries`, optional `preview`, `plugin`, and `mcp` |
+| Ring 1 (Core) | `crates/open-pencil-core` | Pure Rust `.fig` semantic inspection (`ancestors`, `describe`), scratch `.fig` writer & structural mutations (`create_fig`, `mutate_fig`), atomic `.openpencil/oplog/` undo/redo, lossless Kiwi patching (14 `PatchOp` variants), `.sketch` inspection, `SafeRoot`, plus optional `layout` (`taffy`), `vector` (`kurbo`+`i_overlay`), `render` (`resvg` + `diff_pixels`), `pdf` (`pdf-writer`), and `html-import` (`meari-html`/`meari-dom`) |
+| Ring 2 (Plugins) | `crates/open-pencil-lua`, `plugins/`, `meta/` | Sandboxed Lua 5.4 host (`mlua`) with RAII hook guards, capability manifests, `openpencil.zip_bundle`, pure-Lua OOXML `.pptx` exporter, prompt rendering, generated `meta/openpencil.d.lua`, and `plugins.lock` SHA-256 verification |
+| Ring 3 (MCP) | `crates/open-pencil-mcp` | MCP 2025 server with `ToolPolicy`, `900_000`-byte output budgets, cursor pagination, `fig://doc` resources, Lua prompts, `fig_create`/`fig_mutate`/`fig_undo`/`fig_redo`/`fig_history`/optional `fig_layout`/`fig_boolean`/`fig_export_pdf`/`fig_diff_pixels`/`fig_import_html`, and optional loopback HTTP (`--features http`) |
+| Ring 4 (CLI & Studio) | `crates/open-pencil-cli`, `studio/` | Single native binary (`openpencil`) composing semantic inspect, `create`, `mutate`, `undo`/`redo`/`history`, `layout`, `boolean`, `import html`, `export` (`pdf`/`pptx`/code), `diff pixels`, optional `preview`, `plugin`, `mcp`, and optional `meari` desktop `studio` (`--features studio`) |
 | Agent Skill | `skills/open-pencil/` | `agentskills.io`-compliant skill entrypoint and progressive references (`cli.md`, `lua-plugins.md`, `mcp-setup.md`) |
 
 ## Quick Start
@@ -50,12 +50,19 @@ All commands support global `--json`, `--root <dir>`, and `--plugins-dir <dir>` 
 | `fonts <file>` | Aggregate font family and style usage | `--json` |
 | `specs <file>` | Collect spec and annotation records | `--json` |
 | `sketch <file.sketch>` | Pure-Rust `.sketch` ZIP+JSON inspection | `--json` |
-| `diff` | Compare documents or manage JSON diff patches | `<before> <after> [--nodes]`, `create`, `show`, `apply`, `jsx` |
+| `diff` | Compare documents, rendered pixels, or manage JSON diff patches | `<before> <after> [--nodes]`, `create`, `show`, `apply`, `jsx`, `pixels [--diff-png <out.png>]` (`--features render`) |
+| `create <file>` | Create a blank scratch `.fig` document | `[--page-name <name>]` |
+| `mutate <file>` | Apply structural ops (`create_node`, `delete_node`, `clone_node`, `reparent_node`, `patch`) | `--ops-json <json-or-file>`, `[--no-oplog]` |
+| `undo` / `redo` / `history` | Manage atomic `.openpencil/oplog/` document history | `<file>` |
+| `layout <file>` | Compute Flexbox auto-layout boxes via `taffy` (`--features layout`) | `[--page <n>]`, `[--width <px>]`, `[--height <px>]` |
+| `boolean <op> <lhs> <rhs>` | Execute 2D SVG path boolean (`--features vector`) | `union`, `subtract`, `intersect`, `exclude` |
+| `import html <html_file> <out.fig>` | Convert HTML+CSS via Meari headless layout (`--features html-import`) | `[--page-name <name>]`, `[--width <px>]`, `[--height <px>]`, `[--css <file>]` |
+| `studio [file]` | Launch optional `meari` native desktop Studio (`--features studio`) | `[file.fig]` |
 | `patch <file>` | Lossless incremental Kiwi patch (dry-run by default) | `--rename`, `--set-text`, `--set-visible`, `--set-opacity`, `--set-fill`, `--set-bounds`, `--set-radius`, `--set-stroke`, `--set-layout`, `--set-text-style`, `--set-var-bool`, `--ops-json`, `--output`, `--write` |
 | `lint [file]` | Run 19 Lua lint rules or auto-fix layers | `--page <n>`, `--max-depth <n>`, `--preset <minimal\|recommended\|strict\|a11y\|design-system>`, `--rule <id>`, `--list-rules`, `--fix`, `--write`, `--output` |
 | `analyze <file>` | Run Lua design analyzers | `--kind <summary\|colors\|typography\|spacing\|clusters\|overlaps>`, `--page <n>` |
 | `tokens` | Extract resolved tokens or import DTCG JSON | `<file> --format <dtcg\|css\|tailwind>`, `import <tokens.json> <file.fig> [--write]` |
-| `export <file>` | Export page tree, code outline, SVG, or Storybook story | `--format <markdown\|spec\|svg\|jsx\|tailwind-jsx\|html\|vue\|react\|component-map\|storybook>`, `--page <n>` |
+| `export <file>` | Export page tree, code outline, SVG, PDF (`--features pdf`), PPTX, or Storybook story | `--format <markdown\|spec\|svg\|jsx\|tailwind-jsx\|html\|vue\|react\|component-map\|storybook\|pdf\|pptx>`, `[--output <out>]`, `--page <n>` |
 | `preview <file>` | Rasterize page wireframe SVG to PNG (`--features render`) | `--page <n>`, `--output <out.png>`, `--scale <f32>` |
 | `tool` | Inspect or invoke MCP tools directly from CLI | `list`, `describe <name>`, `call <name> [--args '{}']` |
 | `libraries` | List or publish `.fig` component library catalogs | `list [dir]`, `publish <file.fig> [--output <catalog.json>]` |
@@ -80,6 +87,7 @@ Plugins live under `plugins/<name>/plugin.lua`, declare explicit `capabilities` 
 | `pen` | `inspect` | Inspect `.pen` JSON theme variables, frames, and nodes |
 | `drawio` | `inspect`, `export` | Inspect `.drawio`/`.dio` XML diagrams and export `.fig` trees to `<mxfile>` XML |
 | `mermaid` | `inspect`, `export` | Inspect `.mmd`/`.mermaid` graphs and export `.fig` trees to `flowchart TD` syntax |
+| `pptx` | `export`, `export_pptx` | Export multi-slide OOXML `.pptx` archives inside Lua using `openpencil.zip_bundle` |
 
 ## MCP 2025 Server
 
@@ -87,14 +95,14 @@ Start via `openpencil mcp` (stdio), print client configs via `openpencil mcp con
 
 | Surface | Exposed Identifiers |
 | --- | --- |
-| Core & Semantic Tools | `fig_formats`, `fig_info`, `fig_pages`, `fig_tree`, `fig_node`, `fig_node_detail`, `fig_page_details`, `fig_find`, `fig_query`, `fig_ancestors`, `fig_bounds`, `fig_describe`, `fig_variables`, `fig_resolved_variables`, `fig_components`, `fig_bindings`, `fig_fonts`, `fig_specs`, `fig_diff`, `fig_diff_nodes`, `fig_calc`, `fig_patch`, `fig_preview_patch`, `fig_import_tokens`, `sketch_inspect`, `fig_preview` (`--features render`) |
-| Dynamic Plugin Tools | `plugin:<name>:<tool>` (e.g., `plugin:lint:check`, `plugin:tokens:extract`, `plugin:export:outline`, `plugin:pen:inspect`, `plugin:drawio:inspect`, `plugin:drawio:export`, `plugin:mermaid:inspect`, `plugin:mermaid:export`) |
+| Core & Semantic Tools | `fig_formats`, `fig_info`, `fig_pages`, `fig_tree`, `fig_node`, `fig_node_detail`, `fig_page_details`, `fig_find`, `fig_query`, `fig_ancestors`, `fig_bounds`, `fig_describe`, `fig_variables`, `fig_resolved_variables`, `fig_components`, `fig_bindings`, `fig_fonts`, `fig_specs`, `fig_diff`, `fig_diff_nodes`, `fig_calc`, `fig_patch`, `fig_preview_patch`, `fig_import_tokens`, `fig_create`, `fig_mutate`, `fig_undo`, `fig_redo`, `fig_history`, `sketch_inspect`, plus feature-gated `fig_preview`, `fig_diff_pixels` (`render`), `fig_layout` (`layout`), `fig_boolean` (`vector`), `fig_export_pdf` (`pdf`), and `fig_import_html` (`html-import`) |
+| Dynamic Plugin Tools | `plugin:<name>:<tool>` (e.g., `plugin:lint:check`, `plugin:tokens:extract`, `plugin:export:outline`, `plugin:pen:inspect`, `plugin:drawio:inspect`, `plugin:drawio:export`, `plugin:mermaid:inspect`, `plugin:mermaid:export`, `plugin:pptx:export_pptx`) |
 | Resource Templates | `fig://doc/{path}/tree`, `fig://doc/{path}/variables`, `fig://doc/{path}/tokens/{format}`, `fig://doc/{path}/components`, `fig://doc/{path}/fonts`, `fig://doc/{path}/bindings` |
 | Prompts | `plugin:lint:audit_layers`, `plugin:analyze:design_review` |
 
 ## Binary Distribution (Internal GitHub Releases)
 
-Prebuilt `openpencil` binaries are distributed exclusively through internal GitHub Releases via `.github/workflows/release.yml` on `modoo-v*` tags (`ubuntu-24.04`, `windows-2025`, `macos-15`, built with `--all-features --locked`). Each release publishes platform archives (`.tar.gz` / `.zip`), per-archive `.sha256` files, `SHA256SUMS.txt`, a CycloneDX 1.5 SBOM (`openpencil-sbom.cdx.json`), and SLSA build provenance attestations.
+Prebuilt `openpencil` binaries are distributed exclusively through internal GitHub Releases via `.github/workflows/release.yml` on `modoo-v*` tags (`ubuntu-24.04`, `windows-2025`, `macos-15-intel`, built with `--all-features --locked`). Each release publishes platform archives (`.tar.gz` / `.zip`), per-archive `.sha256` files, `SHA256SUMS.txt`, a CycloneDX 1.5 SBOM (`openpencil-sbom.cdx.json`), and SLSA build provenance attestations.
 
 ## Governance & License
 

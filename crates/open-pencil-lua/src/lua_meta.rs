@@ -567,6 +567,20 @@ function openpencil.describe(target, page, node_id) end
 ---@return SketchDocumentSummary
 function openpencil.sketch_inspect(target) end
 
+---@class ZipBundleEntry
+---@field path string
+---@field content string
+---@field base64? boolean
+
+--- Build a deterministic in-memory ZIP archive and return it as a base64 string.
+--- Entry paths must be safe relative paths (no `..`, absolute, drive, backslash, or empty segments);
+--- limits: 256 entries, 4 MiB per entry, 16 MiB total uncompressed.
+--- Set `base64 = true` on an entry when `content` is base64-encoded binary data.
+--- Requires capability: `"doc:read"`
+---@param entries ZipBundleEntry[]
+---@return string
+function openpencil.zip_bundle(entries) end
+
 --- Requires capability: `"doc:patch"`
 ---@param target DocRef
 ---@param ops PatchOp[]

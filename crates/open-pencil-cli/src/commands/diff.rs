@@ -60,6 +60,23 @@ pub enum DiffCommand {
         #[arg(long, default_value_t = 0)]
         page: usize,
     },
+    /// Rasterize a page of two documents and compare pixels (requires `--features render`)
+    #[cfg(feature = "render")]
+    Pixels {
+        /// Baseline document path
+        before: PathBuf,
+        /// Updated document path
+        after: PathBuf,
+        /// Zero-based page index
+        #[arg(long, default_value_t = 0)]
+        page: usize,
+        /// Rasterization scale factor (0.1..=8.0)
+        #[arg(long, default_value_t = 1.0)]
+        scale: f32,
+        /// Write a diff PNG to this path inside the workspace root
+        #[arg(long)]
+        diff_png: Option<PathBuf>,
+    },
 }
 
 /// Serializable patch bundle produced by `diff create` and consumed by `diff show`/`apply`.
@@ -153,6 +170,23 @@ pub(crate) fn execute_diff<D: DocumentEngine, P: PluginHostApi>(
             after,
             page,
         }) => execute_diff_jsx(cli, plugins, &safe_root, before, after, *page),
+        #[cfg(feature = "render")]
+        Some(DiffCommand::Pixels {
+            before,
+            after,
+            page,
+            scale,
+            diff_png,
+        }) => execute_diff_pixels(
+            cli,
+            engine,
+            &safe_root,
+            before,
+            after,
+            *page,
+            *scale,
+            diff_png.as_deref(),
+        ),
         None => {
             let (Some(before), Some(after)) = (before, after) else {
                 return Err(CliError::InvalidArgument(
@@ -279,6 +313,63 @@ fn run_export_jsx<P: PluginHostApi>(
                 "export plugin did not return a string `output` for jsx".into(),
             )
         })
+}
+
+/// Compares rasterized pages and optionally writes the diff PNG inside the workspace root.
+#[cfg(feature = "render")]
+#[allow(clippy::too_many_arguments)]
+fn execute_diff_pixels<D: DocumentEngine>(
+    cli: &Cli,
+    engine: &D,
+    safe_root: &SafeRoot,
+    before: &Path,
+    after: &Path,
+    page: usize,
+    scale: f32,
+    diff_png: Option<&Path>,
+) -> Result<String, CliError> {
+    if !scale.is_finite() || !(0.1..=8.0).contains(&scale) {
+        return Err(CliError::InvalidArgument(format!(
+            "--scale must be within 0.1..=8.0, got {scale}"
+        )));
+    }
+    let before_path = safe_root.resolve(before)?;
+    let after_path = safe_root.resolve(after)?;
+    let png_path = diff_png.map(|out| safe_root.resolve(out)).transpose()?;
+
+    let report = engine.diff_pixels(&before_path, &after_path, page, scale, png_path.is_some())?;
+
+    let mut diff_png_path = None;
+    let mut diff_png_bytes = None;
+    if let Some(out) = png_path.as_deref() {
+        let encoded = report.diff_png_base64.as_deref().ok_or_else(|| {
+            CliError::Tool("pixel diff engine returned no diff PNG payload".to_owned())
+        })?;
+        let png = crate::commands::b64::decode(encoded)?;
+        if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+            return Err(CliError::Tool(
+                "pixel diff payload is not a PNG image".to_owned(),
+            ));
+        }
+        crate::commands::doc_ops::write_bytes_creating_parents(out, &png)?;
+        diff_png_path = Some(out.display().to_string());
+        diff_png_bytes = Some(png.len());
+    }
+
+    let summary = format::PixelDiffCliReport {
+        before: report.before,
+        after: report.after,
+        page_index: page,
+        scale,
+        width: report.width,
+        height: report.height,
+        total_pixels: report.total_pixels,
+        mismatch_pixels: report.mismatch_pixels,
+        mismatch_ratio: report.mismatch_ratio,
+        diff_png_path,
+        diff_png_bytes,
+    };
+    format::render_output(cli.json, &summary, format::format_pixel_diff)
 }
 
 fn load_patch_file(path: &Path) -> Result<DiffPatchFile, CliError> {

@@ -1,0 +1,9 @@
+name = "pptx"
+version = "0.1.0"
+description = "Export .fig pages as an OOXML .pptx deck with rounded rectangles, strokes, and aligned multi-line text"
+entry = "plugin.lua"
+capabilities = ["doc:read"]
+exporters = ["pptx"]
+
+[tools.export_pptx]
+description = "Export .fig pages as a base64-encoded PowerPoint .pptx deck"

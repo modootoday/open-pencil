@@ -35,6 +35,21 @@ openpencil diff create --before <A> --after <B> --output <patch.json> [--page 0]
 openpencil diff show <patch.json>
 openpencil diff apply <patch.json> <target.fig> [--write] [--output <out.fig>]
 openpencil diff jsx --before <A> --after <B> [--page 0]
+openpencil diff pixels <before> <after> [--page 0] [--scale 1.0] [--diff-png <out.png>] # requires --features render
+```
+
+### `create`, `mutate`, `undo`, `redo`, `history`, `layout`, `boolean` & `import`
+
+```sh
+openpencil create <file.fig> [--page-name "Page 1"]
+openpencil mutate <file.fig> --ops-json <json-or-file> [--no-oplog]
+openpencil undo <file.fig>
+openpencil redo <file.fig>
+openpencil history <file.fig>
+openpencil layout <file.fig> [--page 0] [--width 1440] [--height 900]     # requires --features layout
+openpencil boolean <union|subtract|intersect|exclude> <lhs> <rhs>        # requires --features vector
+openpencil import html <in.html> <out.fig> [--page-name ...] [--width 1440] [--height 900] [--css <file.css>] # requires --features html-import
+openpencil studio [file.fig]                                             # requires --features studio
 ```
 
 ### `patch`
@@ -90,8 +105,8 @@ openpencil tokens import <tokens.json> <file.fig> [--write] [--output <out.fig>]
 ### `export` & `preview`
 
 ```sh
-# Page export (via Lua export plugin)
-openpencil export <file> [--format <markdown|spec|svg|jsx|tailwind-jsx|html|vue|react|component-map|storybook>] [--page 0]
+# Page export (via Lua export/pptx plugins, or pure-Rust PDF with --features pdf)
+openpencil export <file> [--format <markdown|spec|svg|jsx|tailwind-jsx|html|vue|react|component-map|storybook|pdf|pptx>] [--page 0] [--output <out>]
 
 # Interchange diagram exports (via drawio / mermaid plugins)
 openpencil plugin run drawio export --input '{"file":"design.fig","page":0}'

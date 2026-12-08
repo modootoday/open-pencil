@@ -300,6 +300,15 @@ mod tests {
         McpServer::new(MockDocumentEngine, MockPluginHost)
     }
 
+    /// Total tools listed for the mock host under the enabled cargo features.
+    fn expected_tool_count() -> usize {
+        31 + 2 * usize::from(cfg!(feature = "render"))
+            + usize::from(cfg!(feature = "layout"))
+            + usize::from(cfg!(feature = "vector"))
+            + usize::from(cfg!(feature = "pdf"))
+            + usize::from(cfg!(feature = "html-import"))
+    }
+
     fn call_json<D: DocumentEngine, P: PluginHostApi>(
         server: &McpServer<D, P>,
         req: &str,
@@ -365,8 +374,7 @@ mod tests {
         ] {
             assert!(names.contains(&expected), "missing tool {expected}");
         }
-        let expected_count = if cfg!(feature = "render") { 27 } else { 26 };
-        assert_eq!(tools.len(), expected_count);
+        assert_eq!(tools.len(), expected_tool_count());
 
         for tool in tools {
             assert!(
@@ -376,7 +384,16 @@ mod tests {
             );
             if matches!(
                 tool["name"].as_str(),
-                Some("fig_patch" | "fig_import_tokens")
+                Some(
+                    "fig_patch"
+                        | "fig_import_tokens"
+                        | "fig_create"
+                        | "fig_mutate"
+                        | "fig_undo"
+                        | "fig_redo"
+                        | "fig_export_pdf"
+                        | "fig_import_html"
+                )
             ) {
                 assert_eq!(tool["annotations"]["readOnlyHint"], false);
                 assert_eq!(tool["annotations"]["destructiveHint"], true);
@@ -685,10 +702,9 @@ mod tests {
         assert_eq!(r2["id"], 2);
         assert_eq!(r2["result"], json!({}));
         assert_eq!(r3["id"], 3);
-        let expected_count = if cfg!(feature = "render") { 27 } else { 26 };
         assert_eq!(
             r3["result"]["tools"].as_array().unwrap().len(),
-            expected_count
+            expected_tool_count()
         );
     }
 

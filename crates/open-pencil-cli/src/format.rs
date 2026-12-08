@@ -1,10 +1,17 @@
 use std::fmt::Write as _;
 
+#[cfg(feature = "vector")]
+use open_pencil_core::BooleanPathResult;
+#[cfg(feature = "layout")]
+use open_pencil_core::ComputedLayoutTree;
+#[cfg(feature = "html-import")]
+use open_pencil_core::HtmlImportReport;
 use open_pencil_core::{
     AutoLayoutSummary, ComponentSummary, DiffReport, DocumentInfo, FontSummary, FormatInfo,
-    LayerBindingSummary, LayerMatch, NodeDetail, NodeDiffReport, NodeSummary, PageSummary,
-    PageTree, PaintSummary, PatchReport, ResolvedLiteral, ResolvedVariablesReport, RgbaColor,
-    SpecSummary, TextStyleSummary, VariablesSummary,
+    LayerBindingSummary, LayerMatch, MutationReport, NodeDetail, NodeDiffReport, NodeSummary,
+    OpLogActionReport, OpLogEntry, PageSummary, PageTree, PaintSummary, PatchReport,
+    ResolvedLiteral, ResolvedVariablesReport, RgbaColor, SpecSummary, TextStyleSummary,
+    VariablesSummary,
 };
 use open_pencil_lua::{LockVerifyReport, PluginLockfile, PluginMeta};
 use serde::{Deserialize, Serialize};
@@ -665,5 +672,345 @@ pub(crate) fn format_plugin_output(value: &serde_json::Value) -> Result<String, 
         Some(serde_json::Value::String(text)) => Ok(text.clone()),
         Some(other) => format_json_value(other),
         None => format_json_value(value),
+    }
+}
+
+/// Human and JSON report for `create` and `mutate`.
+pub(crate) fn format_mutation(report: &MutationReport) -> String {
+    let mut out = format!(
+        "Applied {} operation(s) to {} ({} bytes)",
+        report.applied_count, report.path, report.output_bytes
+    );
+    if !report.created_node_ids.is_empty() {
+        let _ = write!(out, "\n  created: {}", report.created_node_ids.join(", "));
+    }
+    if !report.deleted_node_ids.is_empty() {
+        let _ = write!(out, "\n  deleted: {}", report.deleted_node_ids.join(", "));
+    }
+    match &report.op_id {
+        Some(op_id) => {
+            let _ = write!(out, "\n  op-log entry: {op_id}");
+        }
+        None => out.push_str("\n  op-log entry: (none recorded)"),
+    }
+    out
+}
+
+/// Human report for `undo` and `redo`.
+pub(crate) fn format_oplog_action(report: &OpLogActionReport) -> String {
+    format!(
+        "{}: restored {} from op-log entry {} ({} bytes)",
+        report.action, report.target_path, report.entry_id, report.restored_bytes
+    )
+}
+
+/// Human report for `history`.
+pub(crate) fn format_history(entries: &[OpLogEntry]) -> String {
+    if entries.is_empty() {
+        return "(no history)".to_owned();
+    }
+    entries
+        .iter()
+        .map(|entry| {
+            let state = if entry.reverted { "reverted" } else { "active" };
+            let digest: String = entry.snapshot_sha256.chars().take(12).collect();
+            format!(
+                "{} [{}] {} @{} sha256:{} ({})",
+                entry.id, entry.action, state, entry.timestamp_unix, digest, entry.summary
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Human report for `layout`.
+#[cfg(feature = "layout")]
+pub(crate) fn format_computed_layout(tree: &ComputedLayoutTree) -> String {
+    let mut out = format!(
+        "Layout for page {} at {}x{} ({} node(s))",
+        tree.page_index,
+        tree.viewport_width,
+        tree.viewport_height,
+        tree.nodes.len()
+    );
+    for node in &tree.nodes {
+        let indent = "  ".repeat(node.depth + 1);
+        let _ = write!(
+            out,
+            "\n{indent}{} \"{}\" [{}] x={} y={} w={} h={}",
+            node.id, node.name, node.kind, node.x, node.y, node.width, node.height
+        );
+    }
+    out
+}
+
+/// Human report for `boolean`.
+#[cfg(feature = "vector")]
+pub(crate) fn format_boolean(result: &BooleanPathResult) -> String {
+    let mut out = format!(
+        "Boolean {:?}: {} subpath(s)\n{}",
+        result.operation, result.subpath_count, result.svg_path
+    );
+    if let Some(bounds) = result.bounds {
+        let _ = write!(
+            out,
+            "\nbounds: x={} y={} w={} h={}",
+            bounds.x, bounds.y, bounds.width, bounds.height
+        );
+    }
+    out
+}
+
+/// Summary of a binary or text export artifact (`export --format pdf|pptx` or `--output`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ExportArtifactReport {
+    pub(crate) format: String,
+    pub(crate) input_path: String,
+    pub(crate) output_path: Option<String>,
+    pub(crate) page_index: usize,
+    pub(crate) bytes: usize,
+    pub(crate) mime_type: String,
+    pub(crate) written: bool,
+}
+
+pub(crate) fn format_export_artifact(report: &ExportArtifactReport) -> String {
+    match &report.output_path {
+        Some(output) if report.written => format!(
+            "Exported {} page {}: {} -> {} ({} bytes, {})",
+            report.format,
+            report.page_index,
+            report.input_path,
+            output,
+            report.bytes,
+            report.mime_type
+        ),
+        _ => format!(
+            "Exported {} page {}: {} ({} bytes, {}; pass --output <path> to write it)",
+            report.format, report.page_index, report.input_path, report.bytes, report.mime_type
+        ),
+    }
+}
+
+/// Pixel diff summary that omits the inline PNG payload in favor of a written file path.
+#[cfg(feature = "render")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct PixelDiffCliReport {
+    pub(crate) before: String,
+    pub(crate) after: String,
+    pub(crate) page_index: usize,
+    pub(crate) scale: f32,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) total_pixels: u64,
+    pub(crate) mismatch_pixels: u64,
+    pub(crate) mismatch_ratio: f64,
+    pub(crate) diff_png_path: Option<String>,
+    pub(crate) diff_png_bytes: Option<usize>,
+}
+
+#[cfg(feature = "render")]
+pub(crate) fn format_pixel_diff(report: &PixelDiffCliReport) -> String {
+    let verdict = if report.mismatch_pixels == 0 {
+        "identical"
+    } else {
+        "different"
+    };
+    let mut out = format!(
+        "Pixel diff ({verdict}): {} vs {} (page {}, {}x{} @{}x)\n  mismatch: {} / {} px ({:.4}%)",
+        report.before,
+        report.after,
+        report.page_index,
+        report.width,
+        report.height,
+        report.scale,
+        report.mismatch_pixels,
+        report.total_pixels,
+        report.mismatch_ratio * 100.0
+    );
+    if let (Some(path), Some(bytes)) = (&report.diff_png_path, report.diff_png_bytes) {
+        let _ = write!(out, "\n  diff PNG: {path} ({bytes} bytes)");
+    }
+    out
+}
+
+/// Human report for `import html`.
+#[cfg(feature = "html-import")]
+pub(crate) fn format_html_import(report: &HtmlImportReport) -> String {
+    let mut out = format!(
+        "Imported HTML into {} (page \"{}\", {} node(s))",
+        report.output_path, report.page_name, report.created_nodes
+    );
+    for warning in &report.warnings {
+        let _ = write!(out, "\n  warning: {warning}");
+    }
+    out
+}
+
+#[cfg(test)]
+mod wave9_tests {
+    use super::*;
+
+    #[test]
+    fn mutation_report_lists_created_deleted_and_oplog_entry() {
+        let mut report = MutationReport {
+            path: "demo.fig".to_owned(),
+            applied_count: 2,
+            created_node_ids: vec!["1:3".to_owned(), "1:4".to_owned()],
+            deleted_node_ids: vec!["1:2".to_owned()],
+            op_id: Some("op:1".to_owned()),
+            output_bytes: 256,
+        };
+        let human = format_mutation(&report);
+        assert!(human.contains("Applied 2 operation(s) to demo.fig (256 bytes)"));
+        assert!(human.contains("created: 1:3, 1:4"));
+        assert!(human.contains("deleted: 1:2"));
+        assert!(human.contains("op-log entry: op:1"));
+
+        report.op_id = None;
+        report.created_node_ids.clear();
+        report.deleted_node_ids.clear();
+        let bare = format_mutation(&report);
+        assert!(!bare.contains("created:"));
+        assert!(bare.contains("(none recorded)"));
+    }
+
+    #[test]
+    fn oplog_action_and_history_formatting() {
+        let action = OpLogActionReport {
+            action: "undo".to_owned(),
+            entry_id: "op:1".to_owned(),
+            target_path: "demo.fig".to_owned(),
+            restored_bytes: 128,
+        };
+        assert_eq!(
+            format_oplog_action(&action),
+            "undo: restored demo.fig from op-log entry op:1 (128 bytes)"
+        );
+
+        assert_eq!(format_history(&[]), "(no history)");
+        let entries = vec![
+            OpLogEntry {
+                id: "op:1".to_owned(),
+                timestamp_unix: 10,
+                action: "mutate".to_owned(),
+                summary: "1 operation".to_owned(),
+                snapshot_sha256: "abcdef0123456789".to_owned(),
+                reverted: false,
+            },
+            OpLogEntry {
+                id: "op:2".to_owned(),
+                timestamp_unix: 11,
+                action: "mutate".to_owned(),
+                summary: "2 operations".to_owned(),
+                snapshot_sha256: "ff".to_owned(),
+                reverted: true,
+            },
+        ];
+        let human = format_history(&entries);
+        let lines: Vec<&str> = human.lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("op:1 [mutate] active @10 sha256:abcdef012345"));
+        assert!(lines[1].contains("reverted"));
+    }
+
+    #[test]
+    fn export_artifact_reports_written_and_unwritten_states() {
+        let mut report = ExportArtifactReport {
+            format: "pdf".to_owned(),
+            input_path: "demo.fig".to_owned(),
+            output_path: Some("out.pdf".to_owned()),
+            page_index: 0,
+            bytes: 42,
+            mime_type: "application/pdf".to_owned(),
+            written: true,
+        };
+        assert!(format_export_artifact(&report).contains("demo.fig -> out.pdf (42 bytes"));
+        report.output_path = None;
+        report.written = false;
+        assert!(format_export_artifact(&report).contains("pass --output"));
+    }
+
+    #[cfg(feature = "layout")]
+    #[test]
+    fn computed_layout_is_indented_by_depth() {
+        let tree = ComputedLayoutTree {
+            page_index: 0,
+            viewport_width: 1440.0,
+            viewport_height: 900.0,
+            nodes: vec![open_pencil_core::ComputedLayoutNode {
+                id: "1:2".to_owned(),
+                name: "Card".to_owned(),
+                kind: "FRAME".to_owned(),
+                depth: 1,
+                x: 0.0,
+                y: 8.0,
+                width: 320.0,
+                height: 200.0,
+            }],
+        };
+        let human = format_computed_layout(&tree);
+        assert!(human.starts_with("Layout for page 0 at 1440x900 (1 node(s))"));
+        assert!(human.contains("    1:2 \"Card\" [FRAME] x=0 y=8 w=320 h=200"));
+    }
+
+    #[cfg(feature = "vector")]
+    #[test]
+    fn boolean_result_lists_path_and_bounds() {
+        let result = BooleanPathResult {
+            operation: open_pencil_core::BooleanOpKind::Union,
+            svg_path: "M0 0 L1 1 Z".to_owned(),
+            subpath_count: 1,
+            bounds: Some(open_pencil_core::NodeBounds {
+                x: 0.0,
+                y: 0.0,
+                width: 1.0,
+                height: 1.0,
+            }),
+        };
+        let human = format_boolean(&result);
+        assert!(human.contains("Boolean Union: 1 subpath(s)"));
+        assert!(human.contains("M0 0 L1 1 Z"));
+        assert!(human.contains("bounds: x=0 y=0 w=1 h=1"));
+    }
+
+    #[cfg(feature = "render")]
+    #[test]
+    fn pixel_diff_report_summarizes_mismatch() {
+        let mut report = PixelDiffCliReport {
+            before: "a.fig".to_owned(),
+            after: "b.fig".to_owned(),
+            page_index: 0,
+            scale: 1.0,
+            width: 10,
+            height: 10,
+            total_pixels: 100,
+            mismatch_pixels: 0,
+            mismatch_ratio: 0.0,
+            diff_png_path: None,
+            diff_png_bytes: None,
+        };
+        assert!(format_pixel_diff(&report).contains("(identical)"));
+        report.mismatch_pixels = 25;
+        report.mismatch_ratio = 0.25;
+        report.diff_png_path = Some("d.png".to_owned());
+        report.diff_png_bytes = Some(99);
+        let human = format_pixel_diff(&report);
+        assert!(human.contains("(different)"));
+        assert!(human.contains("25 / 100 px (25.0000%)"));
+        assert!(human.contains("diff PNG: d.png (99 bytes)"));
+    }
+
+    #[cfg(feature = "html-import")]
+    #[test]
+    fn html_import_report_lists_warnings() {
+        let report = HtmlImportReport {
+            output_path: "out.fig".to_owned(),
+            page_name: "Landing".to_owned(),
+            created_nodes: 4,
+            warnings: vec!["unsupported css".to_owned()],
+        };
+        let human = format_html_import(&report);
+        assert!(human.contains("Imported HTML into out.fig (page \"Landing\", 4 node(s))"));
+        assert!(human.contains("warning: unsupported css"));
     }
 }

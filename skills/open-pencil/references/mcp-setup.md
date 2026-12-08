@@ -64,7 +64,9 @@ All tools declare MCP `ToolAnnotations` (`readOnlyHint`, `destructiveHint`, `ide
 | Inspection | `fig_formats`, `fig_info`, `fig_pages`, `fig_tree`, `fig_node`, `fig_node_detail`, `fig_page_details`, `fig_find`, `fig_query`, `fig_ancestors`, `fig_bounds`, `fig_describe` | `read_only` |
 | Variables & Design | `fig_variables`, `fig_resolved_variables`, `fig_components`, `fig_bindings`, `fig_fonts`, `fig_specs` | `read_only` |
 | Diffing & Math | `fig_diff`, `fig_diff_nodes`, `fig_calc` (`contrast_ratio`, `spacing_check`, `px_to_rem`, `rem_to_px`, `aspect_ratio`) | `read_only` |
-| Sketch & Preview | `sketch_inspect`, `fig_preview` (PNG `image/png`, requires `--features render`) | `read_only` |
+| Sketch & Preview | `sketch_inspect`, `fig_preview` (PNG `image/png`, `--features render`), `fig_diff_pixels` (`--features render`) | `read_only` |
+| Layout, Vector & Export | `fig_layout` (`--features layout`), `fig_boolean` (`--features vector`), `fig_export_pdf` (`--features pdf`) | `read_only` |
+| Creation, Mutation & History | `fig_create`, `fig_mutate`, `fig_undo`, `fig_redo`, `fig_history`, `fig_import_html` (`--features html-import`) | `mutating` |
 | Patching & Import | `fig_patch`, `fig_preview_patch`, `fig_import_tokens` (`dry_run` defaults to `true`) | `mutating` |
 
 ### Dynamic Plugin Tools
@@ -79,6 +81,7 @@ Every Lua plugin entry under `tools.<tool>` is registered automatically as `plug
 - `plugin:pen:inspect`
 - `plugin:drawio:inspect`, `plugin:drawio:export`
 - `plugin:mermaid:inspect`, `plugin:mermaid:export`
+- `plugin:pptx:export_pptx`
 
 ### Resources & Resource Templates
 

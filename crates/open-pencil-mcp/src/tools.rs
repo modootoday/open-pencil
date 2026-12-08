@@ -12,6 +12,8 @@ use crate::protocol::{
 };
 use crate::tokens_import::run_import_tokens;
 
+mod wave9;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolPolicy {
     pub disabled_tools: HashSet<String>,
@@ -67,7 +69,7 @@ pub enum ToolDispatchError {
 
 #[must_use]
 pub fn core_tool_definitions() -> Vec<McpToolDefinition> {
-    vec![
+    let mut defs = vec![
         McpToolDefinition {
             name: "fig_formats".to_owned(),
             description: "List supported document formats and capabilities".to_owned(),
@@ -588,7 +590,9 @@ pub fn core_tool_definitions() -> Vec<McpToolDefinition> {
             }),
             annotations: ToolAnnotations::read_only(),
         },
-    ]
+    ];
+    defs.extend(wave9::definitions());
+    defs
 }
 
 #[must_use]
@@ -716,9 +720,11 @@ pub fn dispatch_tool_call<D: DocumentEngine, P: PluginHostApi>(
         }
         #[cfg(feature = "render")]
         "fig_preview" => dispatch_fig_preview(engine, plugins, safe_root, &args),
-        other => Err(ToolDispatchError::UnknownTool(format!(
-            "unknown tool: {other}"
-        ))),
+        other => wave9::dispatch(engine, safe_root, other, &args).unwrap_or_else(|| {
+            Err(ToolDispatchError::UnknownTool(format!(
+                "unknown tool: {other}"
+            )))
+        }),
     }
 }
 
